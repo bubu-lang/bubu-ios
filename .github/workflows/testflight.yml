@@ -38,11 +38,11 @@ jobs:
           subprocess.run(['security','import','/tmp/dist.p12','-k','build.keychain','-P','bubu','-T','/usr/bin/codesign'],check=True)
           subprocess.run(['security','set-key-partition-list','-S','apple-tool:,apple:','-s','-k','bubu','build.keychain'],check=True)
           bid=api('GET','/v1/bundleIds?filter[identifier]=com.lang.bubu')['data'][0]['id']
-          prof=api('POST','/v1/profiles',{'data':{'type':'profiles','attributes':{'name':'Bubu AppStore','profileType':'IOS_APP_STORE'},
+          prof=api('POST','/v1/profiles',{'data':{'type':'profiles','attributes':{'name':'Bubu AppStore '+str(int(time.time())),'profileType':'IOS_APP_STORE'},
               'relationships':{'bundleId':{'data':{'type':'bundleIds','id':bid}},'certificates':{'data':[{'type':'certificates','id':cert['id']}]}}}})['data']
           d=os.path.expanduser('~/Library/MobileDevice/Provisioning Profiles'); os.makedirs(d,exist_ok=True)
           open(f"{d}/{prof['attributes']['uuid']}.mobileprovision",'wb').write(base64.b64decode(prof['attributes']['profileContent']))
-          open('/tmp/cert_id','w').write(cert['id']); open('/tmp/prof_id','w').write(prof['id']); print('signing ready')
+          open('/tmp/cert_id','w').write(cert['id']); open('/tmp/prof_id','w').write(prof['id']); open('/tmp/prof_name','w').write(prof['attributes']['name']); print('signing ready')
           PY
           xcodebuild archive -project Bubu.xcodeproj -scheme Bubu \
             -destination 'generic/platform=iOS' -configuration Release \
@@ -51,17 +51,18 @@ jobs:
             -authenticationKeyPath ~/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8 \
             -authenticationKeyID "$ASC_KEY_ID" \
             -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
-            CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=2FL3UB38MB CODE_SIGN_IDENTITY="Apple Distribution" PROVISIONING_PROFILE_SPECIFIER="Bubu AppStore"
+            CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=2FL3UB38MB CODE_SIGN_IDENTITY="Apple Distribution" PROVISIONING_PROFILE_SPECIFIER="$(cat /tmp/prof_name)"
           cat > build/ExportOptions.plist <<'PLIST'
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0"><dict>
           <key>method</key><string>app-store-connect</string>
           <key>teamID</key><string>2FL3UB38MB</string>
-          <key>signingStyle</key><string>manual</string><key>provisioningProfiles</key><dict><key>com.lang.bubu</key><string>Bubu AppStore</string></dict>
+          <key>signingStyle</key><string>manual</string><key>provisioningProfiles</key><dict><key>com.lang.bubu</key><string>__PROF__</string></dict>
           <key>uploadSymbols</key><true/>
           </dict></plist>
           PLIST
+          sed -i '' "s/__PROF__/$(cat /tmp/prof_name)/" build/ExportOptions.plist
           xcodebuild -exportArchive -archivePath build/Bubu.xcarchive \
             -exportPath build/export -exportOptionsPlist build/ExportOptions.plist \
             -allowProvisioningUpdates \
