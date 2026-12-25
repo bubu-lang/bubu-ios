@@ -42,7 +42,7 @@ jobs:
               'relationships':{'bundleId':{'data':{'type':'bundleIds','id':bid}},'certificates':{'data':[{'type':'certificates','id':cert['id']}]}}}})['data']
           d=os.path.expanduser('~/Library/MobileDevice/Provisioning Profiles'); os.makedirs(d,exist_ok=True)
           open(f"{d}/{prof['attributes']['uuid']}.mobileprovision",'wb').write(base64.b64decode(prof['attributes']['profileContent']))
-          print('signing ready')
+          open('/tmp/cert_id','w').write(cert['id']); open('/tmp/prof_id','w').write(prof['id']); print('signing ready')
           PY
           xcodebuild archive -project Bubu.xcodeproj -scheme Bubu \
             -destination 'generic/platform=iOS' -configuration Release \
@@ -70,3 +70,22 @@ jobs:
             -authenticationKeyIssuerID "$ASC_ISSUER_ID"
           xcrun altool --upload-app -f build/export/Bubu.ipa -t ios \
             --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+
+      - name: Cleanup signing
+        if: always()
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          python3 - <<'PY'
+          import os,time,urllib.request,jwt
+          kid=os.environ['ASC_KEY_ID']; iss=os.environ['ASC_ISSUER_ID']
+          key=open(os.path.expanduser(f"~/.appstoreconnect/private_keys/AuthKey_{kid}.p8")).read()
+          tok=jwt.encode({'iss':iss,'iat':int(time.time()),'exp':int(time.time())+900,'aud':'appstoreconnect-v1'},key,algorithm='ES256',headers={'kid':kid})
+          for f,path in [('/tmp/prof_id','/v1/profiles/'),('/tmp/cert_id','/v1/certificates/')]:
+              try:
+                  i=open(f).read().strip()
+                  req=urllib.request.Request('https://api.appstoreconnect.apple.com'+path+i,method='DELETE',headers={'Authorization':'Bearer '+tok})
+                  urllib.request.urlopen(req); print('deleted',path)
+              except Exception as e: print('cleanup skip',e)
+          PY
