@@ -1,0 +1,12 @@
+/* 卜卜简体中文本地化字符串表。新增文案先加 key，再在代码中用 String(localized:) 引用。 */
+"tab.home" = "首页";
+"tab.divination" = "占卜";
+"tab.practice" = "练功";
+"tab.reading" = "读书";
+"tab.profile" = "我的";
+"home.daily" = "每日一卜";
+"home.luck" = "攒好运";
+"home.persona" = "今日人设";
+"common.share" = "分享";
+"common.loading" = "卜算中…";
+"disclaimer" = "卜卜仅供娱乐与自我探索，不构成医疗、法律或投资建议。";
