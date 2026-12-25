@@ -13,5 +13,5 @@ jobs:
       - name: Test
         run: |
           xcodebuild test -project Bubu.xcodeproj -scheme Bubu \
-            -destination 'platform=iOS Simulator,name=iPhone 15' \
+            -destination 'platform=iOS Simulator,name=iPhone 17' \
             CODE_SIGNING_ALLOWED=NO
