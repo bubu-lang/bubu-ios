@@ -29,9 +29,9 @@ jobs:
           subprocess.run(['openssl','req','-new','-newkey','rsa:2048','-nodes','-keyout','/tmp/dist.key','-out','/tmp/dist.csr','-subj','/CN=Bubu Distribution/O=Lang/C=CN'],check=True)
           csr=open('/tmp/dist.csr').read()
           cert=api('POST','/v1/certificates',{'data':{'type':'certificates','attributes':{'certificateType':'DISTRIBUTION','csrContent':csr}}})['data']
-          open('/tmp/dist.cer','wb').write(base64.b64decode(cert['attributes']['certificateContent']))
+          open('/tmp/cert_id','w').write(cert['id']); open('/tmp/dist.cer','wb').write(base64.b64decode(cert['attributes']['certificateContent']))
           subprocess.run(['openssl','x509','-inform','DER','-in','/tmp/dist.cer','-out','/tmp/dist.pem'],check=True)
-          subprocess.run(['openssl','pkcs12','-export','-inkey','/tmp/dist.key','-in','/tmp/dist.pem','-out','/tmp/dist.p12','-passout','pass:bubu'],check=True)
+          subprocess.run(['openssl','pkcs12','-export','-legacy','-inkey','/tmp/dist.key','-in','/tmp/dist.pem','-out','/tmp/dist.p12','-passout','pass:bubu'],check=True)
           subprocess.run(['security','create-keychain','-p','bubu','build.keychain'],check=True)
           subprocess.run(['security','default-keychain','-s','build.keychain'],check=True)
           subprocess.run(['security','unlock-keychain','-p','bubu','build.keychain'],check=True)
