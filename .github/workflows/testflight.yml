@@ -15,7 +15,7 @@ jobs:
           mkdir -p ~/.appstoreconnect/private_keys
           echo "$ASC_KEY_P8" | base64 -d > ~/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8
 
-          pip3 install -q pyjwt cryptography
+          pip3 install -q --break-system-packages pyjwt cryptography
           python3 - <<'PY'
           import os, time, json, base64, subprocess, urllib.request, jwt
           kid=os.environ['ASC_KEY_ID']; iss=os.environ['ASC_ISSUER_ID']
