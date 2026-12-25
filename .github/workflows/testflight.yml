@@ -14,6 +14,36 @@ jobs:
         run: |
           mkdir -p ~/.appstoreconnect/private_keys
           echo "$ASC_KEY_P8" | base64 -d > ~/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8
+
+          pip3 install -q pyjwt cryptography
+          python3 - <<'PY'
+          import os, time, json, base64, subprocess, urllib.request, jwt
+          kid=os.environ['ASC_KEY_ID']; iss=os.environ['ASC_ISSUER_ID']
+          key=open(os.path.expanduser(f"~/.appstoreconnect/private_keys/AuthKey_{kid}.p8")).read()
+          tok=jwt.encode({'iss':iss,'iat':int(time.time()),'exp':int(time.time())+900,'aud':'appstoreconnect-v1'},key,algorithm='ES256',headers={'kid':kid})
+          def api(method,path,body=None):
+              req=urllib.request.Request('https://api.appstoreconnect.apple.com'+path,method=method,
+                  data=json.dumps(body).encode() if body else None,
+                  headers={'Authorization':'Bearer '+tok,'Content-Type':'application/json'})
+              with urllib.request.urlopen(req) as r: return json.load(r)
+          subprocess.run(['openssl','req','-new','-newkey','rsa:2048','-nodes','-keyout','/tmp/dist.key','-out','/tmp/dist.csr','-subj','/CN=Bubu Distribution/O=Lang/C=CN'],check=True)
+          csr=open('/tmp/dist.csr').read()
+          cert=api('POST','/v1/certificates',{'data':{'type':'certificates','attributes':{'certificateType':'DISTRIBUTION','csrContent':csr}}})['data']
+          open('/tmp/dist.cer','wb').write(base64.b64decode(cert['attributes']['certificateContent']))
+          subprocess.run(['openssl','x509','-inform','DER','-in','/tmp/dist.cer','-out','/tmp/dist.pem'],check=True)
+          subprocess.run(['openssl','pkcs12','-export','-inkey','/tmp/dist.key','-in','/tmp/dist.pem','-out','/tmp/dist.p12','-passout','pass:bubu'],check=True)
+          subprocess.run(['security','create-keychain','-p','bubu','build.keychain'],check=True)
+          subprocess.run(['security','default-keychain','-s','build.keychain'],check=True)
+          subprocess.run(['security','unlock-keychain','-p','bubu','build.keychain'],check=True)
+          subprocess.run(['security','import','/tmp/dist.p12','-k','build.keychain','-P','bubu','-T','/usr/bin/codesign'],check=True)
+          subprocess.run(['security','set-key-partition-list','-S','apple-tool:,apple:','-s','-k','bubu','build.keychain'],check=True)
+          bid=api('GET','/v1/bundleIds?filter[identifier]=com.lang.bubu')['data'][0]['id']
+          prof=api('POST','/v1/profiles',{'data':{'type':'profiles','attributes':{'name':'Bubu AppStore','profileType':'IOS_APP_STORE'},
+              'relationships':{'bundleId':{'data':{'type':'bundleIds','id':bid}},'certificates':{'data':[{'type':'certificates','id':cert['id']}]}}}})['data']
+          d=os.path.expanduser('~/Library/MobileDevice/Provisioning Profiles'); os.makedirs(d,exist_ok=True)
+          open(f"{d}/{prof['attributes']['uuid']}.mobileprovision",'wb').write(base64.b64decode(prof['attributes']['profileContent']))
+          print('signing ready')
+          PY
           xcodebuild archive -project Bubu.xcodeproj -scheme Bubu \
             -destination 'generic/platform=iOS' -configuration Release \
             -archivePath build/Bubu.xcarchive \
@@ -21,14 +51,14 @@ jobs:
             -authenticationKeyPath ~/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8 \
             -authenticationKeyID "$ASC_KEY_ID" \
             -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
-            CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM=2FL3UB38MB CODE_SIGN_IDENTITY="Apple Distribution"
+            CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=2FL3UB38MB CODE_SIGN_IDENTITY="Apple Distribution" PROVISIONING_PROFILE_SPECIFIER="Bubu AppStore"
           cat > build/ExportOptions.plist <<'PLIST'
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0"><dict>
           <key>method</key><string>app-store-connect</string>
           <key>teamID</key><string>2FL3UB38MB</string>
-          <key>signingStyle</key><string>automatic</string>
+          <key>signingStyle</key><string>manual</string><key>provisioningProfiles</key><dict><key>com.lang.bubu</key><string>Bubu AppStore</string></dict>
           <key>uploadSymbols</key><true/>
           </dict></plist>
           PLIST
