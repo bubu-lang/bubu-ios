@@ -16,3 +16,19 @@ jobs:
           xcodebuild test -project Bubu.xcodeproj -scheme Bubu \
             -destination 'platform=iOS Simulator,name=iPhone 16' \
             CODE_SIGNING_ALLOWED=NO
+      - name: Screenshot
+        timeout-minutes: 10
+        run: |
+          xcrun simctl boot "iPhone 16" || true
+          xcrun simctl bootstatus "iPhone 16" -b
+          APP=$(find ~/Library/Developer/Xcode/DerivedData -name 'Bubu.app' -path '*Debug-iphonesimulator*' | head -1)
+          echo "APP=$APP"
+          xcrun simctl install "iPhone 16" "$APP"
+          xcrun simctl launch "iPhone 16" com.lang.bubu
+          sleep 5
+          xcrun simctl io "iPhone 16" screenshot screenshot-home.png
+      - name: Upload screenshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshot
+          path: screenshot-home.png
