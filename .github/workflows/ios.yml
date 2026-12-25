@@ -1,0 +1,17 @@
+name: iOS Build
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (unsigned)
+        run: |
+          xcodebuild -project Bubu.xcodeproj -scheme Bubu \
+            -destination 'generic/platform=iOS' \
+            -configuration Release CODE_SIGNING_ALLOWED=NO build
+      - name: Test
+        run: |
+          xcodebuild test -project Bubu.xcodeproj -scheme Bubu \
+            -destination 'platform=iOS Simulator,name=iPhone 15' \
+            CODE_SIGNING_ALLOWED=NO
