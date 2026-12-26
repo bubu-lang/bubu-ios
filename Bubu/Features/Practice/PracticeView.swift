@@ -89,7 +89,7 @@ struct PracticeView: View {
                 }
                 .padding(.horizontal, DS.Spacing.page)
                 .padding(.top, 10)
-                .padding(.bottom, 28)
+                .padding(.bottom, 36)
             }
             .background(DS.ColorToken.background)
             .toolbar(.hidden, for: .navigationBar)
@@ -272,7 +272,7 @@ struct PlanDetailView: View {
             }
             .padding(.horizontal, DS.Spacing.page)
             .padding(.top, 8)
-            .padding(.bottom, 28)
+            .padding(.bottom, 36)
         }
         .background(DS.ColorToken.background)
         .navigationTitle(plan.title)
@@ -422,7 +422,7 @@ struct CourseDetailView: View {
             }
             .padding(.horizontal, DS.Spacing.page)
             .padding(.top, 8)
-            .padding(.bottom, 28)
+            .padding(.bottom, 36)
         }
         .background(DS.ColorToken.background)
         .navigationTitle(course.name)
