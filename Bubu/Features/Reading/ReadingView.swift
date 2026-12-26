@@ -102,7 +102,7 @@ struct ReadingView: View {
                 }
                 .padding(.horizontal, DS.Spacing.page)
                 .padding(.top, 10)
-                .padding(.bottom, 28)
+                .padding(.bottom, 36)
             }
             .background(DS.ColorToken.background)
             .toolbar(.hidden, for: .navigationBar)
@@ -226,7 +226,7 @@ struct BookDetailView: View {
             }
             .padding(.horizontal, DS.Spacing.page)
             .padding(.top, 8)
-            .padding(.bottom, 28)
+            .padding(.bottom, 36)
         }
         .background(DS.ColorToken.background)
         .navigationTitle(book.title)
@@ -339,7 +339,7 @@ struct ChapterView: View {
             }
             .padding(.horizontal, DS.Spacing.page)
             .padding(.top, 8)
-            .padding(.bottom, 28)
+            .padding(.bottom, 36)
         }
         .background(DS.ColorToken.background)
         .navigationTitle(chapter.title)
