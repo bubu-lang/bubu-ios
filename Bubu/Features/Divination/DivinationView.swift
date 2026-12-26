@@ -570,58 +570,156 @@ struct CompatibilityView: View {
     }
 }
 
+/// 今日擂台：接 /battles 真列表 + 真票数，投票走 voteBattle；
+/// 未登录先引导登录；没开擂显示真实空状态，不编造选项。
 struct ArenaView: View {
-    @State private var voted: String?
-    private let options = ["塔罗派", "八字派", "占星派"]
+    @EnvironmentObject private var store: BubuStore
+    @State private var battles: [APIClient.Battle] = []
+    @State private var loaded = false
+    @State private var loadFailed = false
+    @State private var votedChoice: [String: String] = [:]  // battleId -> 已站队选项
+    @State private var votingBattleId: String?
+    @State private var message: String?
+    @State private var showLogin = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: DS.Spacing.cardGap) {
-                VStack(alignment: .leading, spacing: 0) {
-                    SectionHeader(title: "今日擂台：明天谁更准？")
-                        .padding(.bottom, 2)
-                    ForEach(Array(options.enumerated()), id: \.offset) { index, option in
-                        Button {
-                            withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) {
-                                voted = option
-                            }
-                        } label: {
-                            HStack {
-                                Text(option)
-                                    .font(DS.FontToken.body)
-                                    .foregroundStyle(DS.ColorToken.textPrimary)
-                                Spacer()
-                                if voted == option {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(DS.ColorToken.brandRed)
-                                }
-                            }
-                            .padding(.vertical, 13)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(PressableStyle())
-                        .accessibilityLabel("站队\(option)")
-                        if index < options.count - 1 {
-                            Divider().overlay(DS.ColorToken.separator)
-                        }
+                if !loaded {
+                    LoadingView(message: "擂台加载中…")
+                        .dsCard()
+                        .riseIn(0)
+                } else if loadFailed {
+                    EmptyStateView(icon: "wifi.slash",
+                                   title: "擂台没拉到",
+                                   message: "网络不通或服务器开小差，稍后再试。",
+                                   actionTitle: "重试") {
+                        Task { await load() }
+                    }
+                    .dsCard()
+                    .riseIn(0)
+                } else if battles.isEmpty {
+                    EmptyStateView(icon: "flag",
+                                   title: "擂台还没开",
+                                   message: "开擂后这里能站队投票，明天开奖。")
+                        .dsCard()
+                        .riseIn(0)
+                } else {
+                    ForEach(Array(battles.enumerated()), id: \.element.id) { index, battle in
+                        battleCard(battle)
+                            .riseIn(index)
                     }
                 }
-                .dsCard()
-                .riseIn(0)
 
-                if let voted {
-                    Text("已站\(voted)，明天开奖。")
+                if let message {
+                    Text(message)
                         .font(DS.FontToken.sub)
                         .foregroundStyle(DS.ColorToken.textSecondary)
-                        .riseIn(1)
+                        .accessibilityLabel("提示：\(message)")
                 }
             }
             .padding(.horizontal, DS.Spacing.page)
             .padding(.top, 8)
+            .padding(.bottom, 36)
         }
         .background(DS.ColorToken.background)
         .navigationTitle("擂台")
         .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+        .sheet(isPresented: $showLogin) {
+            LoginView()
+                .environmentObject(store)
+        }
+    }
+
+    private func load() async {
+        do {
+            battles = try await APIClient.shared.battles()
+            loadFailed = false
+        } catch {
+            if battles.isEmpty { loadFailed = true }
+        }
+        loaded = true
+    }
+
+    private func battleCard(_ battle: APIClient.Battle) -> some View {
+        let total = battle.options.reduce(0) { $0 + battle.voteCount($1) }
+        let revealed = !(battle.answer ?? "").isEmpty
+        return VStack(alignment: .leading, spacing: 0) {
+            SectionHeader(title: battle.question)
+                .padding(.bottom, 2)
+            if revealed, let answer = battle.answer {
+                Text("已开奖：\(answer)")
+                    .font(DS.FontToken.sub)
+                    .foregroundStyle(DS.ColorToken.brandRed)
+                    .padding(.bottom, 4)
+            }
+            ForEach(Array(battle.options.enumerated()), id: \.offset) { index, option in
+                let count = battle.voteCount(option)
+                Button {
+                    vote(battle: battle, option: option)
+                } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(option)
+                                .font(DS.FontToken.body)
+                                .foregroundStyle(DS.ColorToken.textPrimary)
+                            Spacer()
+                            Text("\(count) 票")
+                                .font(DS.FontToken.sub)
+                                .foregroundStyle(DS.ColorToken.textSecondary)
+                            if votedChoice[battle.id] == option {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(DS.ColorToken.brandRed)
+                            }
+                        }
+                        if total > 0 {
+                            ProgressBar(fraction: Double(count) / Double(total))
+                        }
+                    }
+                    .padding(.vertical, 13)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle())
+                .disabled(revealed || votingBattleId == battle.id)
+                .accessibilityLabel("站队\(option)，\(count)票\(votedChoice[battle.id] == option ? "，已站队" : "")")
+                if index < battle.options.count - 1 {
+                    Divider().overlay(DS.ColorToken.separator)
+                }
+            }
+            if let choice = votedChoice[battle.id], !revealed {
+                Text("已站\(choice)，明天开奖。")
+                    .font(DS.FontToken.sub)
+                    .foregroundStyle(DS.ColorToken.textSecondary)
+                    .padding(.top, 8)
+            }
+        }
+        .dsCard()
+    }
+
+    private func vote(battle: APIClient.Battle, option: String) {
+        guard store.isLoggedIn else {
+            message = "先登录再站队。"
+            showLogin = true
+            return
+        }
+        guard votingBattleId == nil else { return }
+        votingBattleId = battle.id
+        message = nil
+        Task { @MainActor in
+            defer { votingBattleId = nil }
+            do {
+                try await APIClient.shared.voteBattle(id: battle.id, choice: option)
+                votedChoice[battle.id] = option
+                // 投票后重拉真票数。
+                if let fetched = try? await APIClient.shared.battles() {
+                    battles = fetched
+                }
+            } catch {
+                message = (error as? LocalizedError)?.errorDescription
+                    ?? "投票没成功，再试一次。"
+            }
+        }
     }
 }
 
