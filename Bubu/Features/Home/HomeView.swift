@@ -6,8 +6,20 @@ import SwiftUI
 final class HomeViewModel: ObservableObject {
     @Published var liked = false
     @Published var heartScale: CGFloat = 1
-    let daily = Calc.dailyLine()
+    /// 先本地兜底，后端每日一卜拉到后替换；拉不到不白屏。
+    @Published var daily = Calc.dailyLine()
+    @Published var remoteDailyID: String?
+    @Published var remoteLikeCount: Int?
     let persona = SeedData.personaOfDay()
+
+    func loadDaily() {
+        Task { @MainActor in
+            guard let verse = try? await APIClient.shared.daily() else { return }
+            daily = (line: verse.text, source: verse.source)
+            remoteDailyID = verse.id
+            remoteLikeCount = verse.likeCount
+        }
+    }
 
     /// 点赞/评论基数按日期确定性生成（同日全站一致的观感）。
     var likeBase: Int {
@@ -18,6 +30,9 @@ final class HomeViewModel: ObservableObject {
 
     func toggleLike() {
         liked.toggle()
+        if liked, let id = remoteDailyID, APIClient.shared.isLoggedIn {
+            Task { try? await APIClient.shared.likeDaily(id: id) }
+        }
         heartScale = 1.45
         withAnimation(.spring(response: 0.35, dampingFraction: 0.45)) {
             heartScale = 1
@@ -71,6 +86,7 @@ struct HomeView: View {
             }
             .background(DS.ColorToken.background)
             .toolbar(.hidden, for: .navigationBar)
+            .task { viewModel.loadDaily() }
         }
     }
 
@@ -207,7 +223,7 @@ struct HomeView: View {
     private var heroActions: some View {
         HStack(spacing: 0) {
             heroAction(icon: viewModel.liked ? "heart.fill" : "heart",
-                       text: HomeViewModel.countText(viewModel.likeBase + (viewModel.liked ? 1 : 0)),
+                       text: HomeViewModel.countText((viewModel.remoteLikeCount ?? viewModel.likeBase) + (viewModel.liked ? 1 : 0)),
                        tint: viewModel.liked ? DS.ColorToken.brandRed : .white,
                        scale: viewModel.heartScale) {
                 viewModel.toggleLike()
