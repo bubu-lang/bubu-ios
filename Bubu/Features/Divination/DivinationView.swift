@@ -9,12 +9,44 @@ final class DivinationViewModel: ObservableObject {
     @Published var pillars: (year: String, month: String, day: String, hour: String)?
     @Published var isLoading = false
     @Published var errorMessage: String?
+    @Published var backendChart: String?
+    @Published var backendInterpretation: String?
+    @Published var backendCached = false
+
+    /// 提交后端：排盘（确定性计算）+ AI 解读。未登录/失败时给出可读提示，本地结果保留。
+    func submitBackend(school: School, profile: BirthProfile) {
+        guard !isLoading else { return }
+        isLoading = true
+        errorMessage = nil
+        let input: [String: Any] = [
+            "question": question,
+            "useLunar": profile.useLunar,
+            "year": profile.year,
+            "month": profile.month,
+            "day": profile.day,
+            "isLeapMonth": profile.isLeapMonth,
+            "hourBranch": profile.hourBranch,
+            "birthplace": profile.birthplace,
+        ]
+        Task { @MainActor in
+            defer { isLoading = false }
+            do {
+                let r = try await APIClient.shared.divination(school: school.id, input: input)
+                backendChart = r.chart.displayText
+                backendInterpretation = r.interpretation
+                backendCached = r.cached
+            } catch {
+                errorMessage = (error as? LocalizedError)?.errorDescription
+                    ?? "出了点问题，再试一次。"
+            }
+        }
+    }
 
     func drawTarot() {
         tarotDraws = Calc.drawTarot(question: question)
     }
 
-    /// 本地八字示例；正式版调 APIClient.reading(kind: "八字")。
+    /// 本地八字示例（离线兜底）；后端排盘解读走 submitBackend。
     func calcBazi(profile: BirthProfile) {
         let cal = Calendar(identifier: .gregorian)
         let date = cal.date(from: DateComponents(year: profile.year, month: profile.month, day: profile.day)) ?? Date()
@@ -278,12 +310,14 @@ struct SchoolDetailView: View {
                         baziSection
                     } else {
                         EmptyStateView(icon: "sparkles",
-                                       title: "后端排盘接入中",
-                                       message: "这一派的盘面由后端确定性计算，解读只照盘面。接入正式后端后这里直接出盘。")
+                                       title: "后端排盘",
+                                       message: "这一派的盘面由后端确定性计算，解读只照盘面。填好问题，点下面「卜一下」出盘。")
                             .dsCard()
                     }
                 }
                 .riseIn(1)
+
+                backendSection.riseIn(2)
 
                 if let error = viewModel.errorMessage {
                     Text(error)
@@ -298,6 +332,67 @@ struct SchoolDetailView: View {
         .background(DS.ColorToken.background)
         .navigationTitle(school.name)
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// 后端排盘+解读：所有流派统一入口。
+    private var backendSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if school.id != "tarot" {
+                TextField("心中所问之事（可空）", text: $viewModel.question)
+                    .font(DS.FontToken.body)
+                    .padding(.horizontal, 14)
+                    .frame(height: 48)
+                    .background(DS.ColorToken.card,
+                                in: RoundedRectangle(cornerRadius: DS.Radius.small, style: .continuous))
+                    .accessibilityLabel("心中所问之事")
+            }
+            Button {
+                viewModel.submitBackend(school: school, profile: store.profile)
+            } label: {
+                HStack(spacing: 8) {
+                    if viewModel.isLoading {
+                        ProgressView().tint(DS.ColorToken.onAccent)
+                    }
+                    Text(viewModel.isLoading ? "排盘中…" : "卜一下 · 后端排盘解读")
+                        .font(.system(size: 15, weight: .semibold))
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 50)
+                .background(Color.primary, in: Capsule())
+                .foregroundStyle(DS.ColorToken.onAccent)
+            }
+            .buttonStyle(PressableStyle())
+            .disabled(viewModel.isLoading)
+            .accessibilityLabel("提交后端排盘解读")
+
+            if let chart = viewModel.backendChart {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("盘面 · 后端排盘")
+                        .font(DS.FontToken.sub)
+                        .foregroundStyle(DS.ColorToken.textSecondary)
+                    Text(chart)
+                        .font(.system(size: 14, design: .monospaced))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .dsCard()
+                .accessibilityElement(children: .combine)
+            }
+            if let text = viewModel.backendInterpretation {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(viewModel.backendCached ? "解读 · 同盘复用" : "解读")
+                        .font(DS.FontToken.sub)
+                        .foregroundStyle(DS.ColorToken.textSecondary)
+                    Text(text)
+                        .font(DS.FontToken.body)
+                        .lineSpacing(5)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .dsCard()
+                .accessibilityElement(children: .combine)
+            }
+        }
     }
 
     private var tarotSection: some View {
@@ -676,6 +771,7 @@ struct LuckView: View {
             store.luck += 1
             fishScale = 0.92
         }
+        store.syncLuckTap()
         withAnimation(.spring(response: 0.4, dampingFraction: 0.5).delay(0.08)) {
             fishScale = 1
         }
