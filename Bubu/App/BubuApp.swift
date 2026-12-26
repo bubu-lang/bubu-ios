@@ -1,13 +1,11 @@
 import SwiftUI
-import UIKit
 
-/// 卜卜 App 入口。五页：今日 / 经典 / 计划 / 发现 / 我的。
+/// 卜卜 App 入口。底栏五页：今日 / 经典 / 占卜（正中间）/ 计划 / 我的。
+/// 用系统 TabView（iOS 26 自动透明胶囊底边栏），不自定义外观；
+/// 发现页不占底栏，从今日页右上角放大镜进入。
 @main
 struct BubuApp: App {
     @StateObject private var store = BubuStore()
-
-    // 不自定义 Tab 栏外观：iOS 26 自动给透明胶囊（Liquid Glass），
-    // 旧系统是系统默认栏。自定义 opaque appearance 会把胶囊压没。
 
     var body: some Scene {
         WindowGroup {
@@ -24,10 +22,10 @@ struct RootView: View {
                 .tabItem { Label(String(localized: "tab.today"), systemImage: "house") }
             ReadingView()
                 .tabItem { Label(String(localized: "tab.classics"), systemImage: "book") }
+            DivinationView()
+                .tabItem { Label(String(localized: "tab.divination"), systemImage: "sparkles") }
             PracticeView()
                 .tabItem { Label(String(localized: "tab.plans"), systemImage: "calendar") }
-            DivinationView()
-                .tabItem { Label(String(localized: "tab.discover"), systemImage: "magnifyingglass") }
             ProfileView()
                 .tabItem { Label(String(localized: "tab.profile"), systemImage: "person") }
         }
