@@ -67,7 +67,7 @@ struct HomeView: View {
                 }
                 .padding(.horizontal, DS.Spacing.page)
                 .padding(.top, 10)
-                .padding(.bottom, 28)
+                .padding(.bottom, 36)
             }
             .background(DS.ColorToken.background)
             .toolbar(.hidden, for: .navigationBar)
@@ -133,6 +133,17 @@ struct HomeView: View {
                 .font(.system(size: 20))
                 .padding(.leading, 16)
                 .accessibilityLabel("通知")
+
+            NavigationLink {
+                DiscoverView()
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 20))
+                    .foregroundStyle(DS.ColorToken.textPrimary)
+            }
+            .buttonStyle(PressableStyle())
+            .padding(.leading, 16)
+            .accessibilityLabel("发现")
         }
         .padding(.bottom, 2)
     }
