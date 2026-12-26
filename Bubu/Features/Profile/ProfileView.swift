@@ -1,8 +1,10 @@
 import SwiftUI
+import AuthenticationServices
 
 /// 我的页：头像昵称 / 连卜·好运值·收藏统计 / 收藏列表 / 生日档案 / 设置。
 struct ProfileView: View {
     @EnvironmentObject private var store: BubuStore
+    @State private var showLogin = false
 
     private var favoriteChapters: [(Book, Chapter)] {
         SeedData.books.flatMap { book in
@@ -35,6 +37,10 @@ struct ProfileView: View {
             }
             .background(DS.ColorToken.background)
             .toolbar(.hidden, for: .navigationBar)
+            .sheet(isPresented: $showLogin) {
+                LoginView()
+                    .environmentObject(store)
+            }
         }
     }
 
@@ -200,7 +206,19 @@ struct ProfileView: View {
 
             settingRow(icon: "bell", title: "每日提醒", value: "早上 8:00")
             rowDivider
-            settingRow(icon: "info.circle", title: "版本", value: "1.0.0 (2)")
+            Button {
+                if store.isLoggedIn {
+                    store.logout()
+                } else {
+                    showLogin = true
+                }
+            } label: {
+                settingRow(icon: "person.crop.circle", title: "账号",
+                           value: store.isLoggedIn ? "已登录 · 点此退出" : "登录")
+            }
+            .buttonStyle(PressableStyle())
+            rowDivider
+            settingRow(icon: "info.circle", title: "版本", value: "1.0.0 (4)")
         }
         .dsCard()
     }
@@ -237,5 +255,163 @@ struct ProfileView: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(title)，\(value)")
+    }
+}
+
+/// 登录页：邮箱验证码 + Apple 登录。token 存 Keychain（APIClient）。
+/// 注意：Sign in with Apple 需要 App ID 开启该 capability + entitlements，
+/// 后端 /auth/apple 验签待补；前端流程已接通。
+struct LoginView: View {
+    @EnvironmentObject private var store: BubuStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var email = ""
+    @State private var code = ""
+    @State private var codeSent = false
+    @State private var isLoading = false
+    @State private var message: String?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: DS.Spacing.cardGap) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("登录卜卜")
+                            .font(.system(size: 26, weight: .bold, design: .serif))
+                        Text("登录后连卜、好运、占卜记录跟着账号走。")
+                            .font(DS.FontToken.sub)
+                            .foregroundStyle(DS.ColorToken.textSecondary)
+                    }
+                    .riseIn(0)
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        TextField("邮箱", text: $email)
+                            .font(DS.FontToken.body)
+                            .keyboardType(.emailAddress)
+                            .textContentType(.emailAddress)
+                            .autocapitalization(.none)
+                            .padding(.horizontal, 14)
+                            .frame(height: 48)
+                            .background(Color.primary.opacity(0.04),
+                                        in: RoundedRectangle(cornerRadius: DS.Radius.small,
+                                                             style: .continuous))
+                            .accessibilityLabel("邮箱")
+                        if codeSent {
+                            TextField("6 位验证码", text: $code)
+                                .font(DS.FontToken.body)
+                                .keyboardType(.numberPad)
+                                .textContentType(.oneTimeCode)
+                                .padding(.horizontal, 14)
+                                .frame(height: 48)
+                                .background(Color.primary.opacity(0.04),
+                                            in: RoundedRectangle(cornerRadius: DS.Radius.small,
+                                                                 style: .continuous))
+                                .accessibilityLabel("验证码")
+                        }
+                        Button {
+                            codeSent ? verify() : sendCode()
+                        } label: {
+                            HStack(spacing: 8) {
+                                if isLoading { ProgressView().tint(DS.ColorToken.onAccent) }
+                                Text(codeSent ? "登录" : "发送验证码")
+                                    .font(.system(size: 15, weight: .semibold))
+                            }
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 50)
+                            .background(Color.primary, in: Capsule())
+                            .foregroundStyle(DS.ColorToken.onAccent)
+                        }
+                        .buttonStyle(PressableStyle())
+                        .disabled(isLoading || email.isEmpty || (codeSent && code.isEmpty))
+                    }
+                    .dsCard()
+                    .riseIn(1)
+
+                    SignInWithAppleButton(.signIn) { request in
+                        request.requestedScopes = [.fullName, .email]
+                    } onCompletion: { result in
+                        handleApple(result)
+                    }
+                    .signInWithAppleButtonStyle(.black)
+                    .frame(height: 50)
+                    .clipShape(Capsule())
+                    .riseIn(2)
+
+                    if let message {
+                        Text(message)
+                            .font(DS.FontToken.sub)
+                            .foregroundStyle(.red)
+                            .accessibilityLabel("提示：\(message)")
+                    }
+                }
+                .padding(.horizontal, DS.Spacing.page)
+                .padding(.top, 16)
+                .padding(.bottom, 36)
+            }
+            .background(DS.ColorToken.background)
+            .navigationTitle("登录")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func sendCode() {
+        isLoading = true
+        message = nil
+        Task { @MainActor in
+            defer { isLoading = false }
+            do {
+                try await APIClient.shared.sendEmailCode(email: email)
+                codeSent = true
+                message = nil
+            } catch {
+                message = (error as? LocalizedError)?.errorDescription ?? "验证码没发出去，稍后再试。"
+            }
+        }
+    }
+
+    private func verify() {
+        isLoading = true
+        message = nil
+        Task { @MainActor in
+            defer { isLoading = false }
+            do {
+                try await APIClient.shared.verifyEmail(email: email, code: code)
+                store.refreshLoginState()
+                store.syncCheckIn()
+                dismiss()
+            } catch {
+                message = (error as? LocalizedError)?.errorDescription ?? "验证码不对或过期了。"
+            }
+        }
+    }
+
+    private func handleApple(_ result: Result<ASAuthorization, Error>) {
+        switch result {
+        case .success(let auth):
+            guard let credential = auth.credential as? ASAuthorizationAppleIDCredential,
+                  let data = credential.identityToken,
+                  let token = String(data: data, encoding: .utf8) else {
+                message = "Apple 登录没拿到凭证，再试一次。"
+                return
+            }
+            isLoading = true
+            Task { @MainActor in
+                defer { isLoading = false }
+                do {
+                    try await APIClient.shared.loginWithApple(identityToken: token)
+                    store.refreshLoginState()
+                    store.syncCheckIn()
+                    dismiss()
+                } catch {
+                    message = (error as? LocalizedError)?.errorDescription ?? "Apple 登录失败，稍后再试。"
+                }
+            }
+        case .failure:
+            message = "Apple 登录取消或失败。"
+        }
     }
 }
