@@ -11,6 +11,14 @@ final class BubuStore: ObservableObject {
     @Published var nickname: String { didSet { defaults.set(nickname, forKey: "nickname") } }
     /// 登录态（token 在 Keychain，见 APIClient）。未登录时全部走本地兜底。
     @Published var isLoggedIn: Bool = APIClient.shared.isLoggedIn
+    /// 计划进度（planId -> 已完成天），本地持久化。
+    @Published var planProgress: [String: [Int]] { didSet { saveJSON(planProgress, "planProgress") } }
+    /// 最近阅读（bookId/chapterId/标题），继续读卡用。
+    @Published var lastRead: [String: String] { didSet { saveJSON(lastRead, "lastRead") } }
+    /// 收藏章节的展示信息（chapterId -> "书名|章名|bookId"），离线也能显示。
+    @Published var favoriteMeta: [String: String] { didSet { saveJSON(favoriteMeta, "favoriteMeta") } }
+    /// 后端统计（登录后拉 /me）。
+    @Published var remoteStats: APIClient.MeStats?
 
     private let defaults = UserDefaults.standard
 
@@ -19,11 +27,46 @@ final class BubuStore: ObservableObject {
         checkinDays = Set(defaults.stringArray(forKey: "checkins") ?? [])
         favorites = Set(defaults.stringArray(forKey: "favorites") ?? [])
         nickname = defaults.string(forKey: "nickname") ?? "卜友"
+        planProgress = Self.loadJSON([String: [Int]].self, "planProgress") ?? [:]
+        lastRead = Self.loadJSON([String: String].self, "lastRead") ?? [:]
+        favoriteMeta = Self.loadJSON([String: String].self, "favoriteMeta") ?? [:]
         if let data = defaults.data(forKey: "profile"),
            let decoded = try? JSONDecoder().decode(BirthProfile.self, from: data) {
             profile = decoded
         } else {
             profile = BirthProfile()
+        }
+    }
+
+    private func saveJSON<T: Encodable>(_ value: T, _ key: String) {
+        if let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: key) }
+    }
+    private static func loadJSON<T: Decodable>(_ type: T.Type, _ key: String) -> T? {
+        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+    func planDone(_ planId: String) -> Set<Int> { Set(planProgress[planId] ?? []) }
+    func togglePlanDay(_ planId: String, _ day: Int) {
+        var days = planDone(planId)
+        if days.contains(day) { days.remove(day) } else { days.insert(day) }
+        planProgress[planId] = Array(days).sorted()
+    }
+    func recordRead(bookId: String, bookTitle: String, chapterId: String, chapterTitle: String) {
+        lastRead = ["bookId": bookId, "bookTitle": bookTitle,
+                    "chapterId": chapterId, "chapterTitle": chapterTitle]
+    }
+    /// 拉后端统计+收藏+打卡，合并本地。
+    func syncRemote() {
+        guard isLoggedIn else { return }
+        Task { @MainActor in
+            if let me = try? await APIClient.shared.me() {
+                remoteStats = me.stats
+                checkinDays.formUnion(me.checkinDates)
+                if me.stats.luck > luck { luck = me.stats.luck }
+            }
+            if let favs = try? await APIClient.shared.favorites() {
+                favorites.formUnion(favs.filter { $0.kind == "chapter" }.map(\.refId))
+            }
         }
     }
 
@@ -85,6 +128,12 @@ final class BubuStore: ObservableObject {
     }
 
     func toggleFavorite(_ id: String) {
-        if favorites.contains(id) { favorites.remove(id) } else { favorites.insert(id) }
+        let adding = !favorites.contains(id)
+        if adding { favorites.insert(id) } else { favorites.remove(id) }
+        guard isLoggedIn else { return }
+        Task {
+            if adding { try? await APIClient.shared.addFavorite(kind: "chapter", refId: id) }
+            else { try? await APIClient.shared.removeFavorite(kind: "chapter", refId: id) }
+        }
     }
 }

@@ -140,7 +140,7 @@ struct APIClient {
                                        method: String = "GET",
                                        body: [String: Any]? = nil,
                                        auth: Bool = false) async throws -> T {
-        var req = URLRequest(url: baseURL.appendingPathComponent(path))
+        var req = URLRequest(url: URL(string: baseURL.absoluteString + "/" + path) ?? baseURL)
         req.httpMethod = method
         req.timeoutInterval = 20
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -230,6 +230,127 @@ struct APIClient {
             "auth/apple", method: "POST",
             body: ["identityToken": identityToken, "device": "ios"])
         Keychain.token = r.token
+    }
+
+
+    // MARK: 真数据模型（build 5）
+
+    struct RemoteBook: Decodable, Identifiable, Hashable {
+        let id: String; let title: String; let category: String
+        let author: String?; let intro: String?; let coverColor: String?
+        enum CodingKeys: String, CodingKey { case id, title, category, author, intro
+            case coverColor = "cover_color" }
+        var layer: String { category == "divination" ? "卜书" : category == "calm" ? "静心" : "哲学" }
+    }
+    struct BooksResponse: Decodable { let books: [RemoteBook] }
+
+    struct ChapterMeta: Decodable, Identifiable, Hashable {
+        let id: String; let title: String; let sort: Int
+    }
+    struct ChaptersResponse: Decodable { let chapters: [ChapterMeta] }
+
+    struct ChapterDetail: Decodable {
+        let id: String; let bookId: String; let title: String
+        let original: String; let plain: String?; let sort: Int
+        enum CodingKeys: String, CodingKey { case id, title, original, plain, sort
+            case bookId = "book_id" }
+    }
+    struct ChapterResponse: Decodable { let chapter: ChapterDetail }
+
+    struct MediaItem: Decodable, Identifiable, Hashable {
+        let id: String; let name: String; let category: String; let categoryZh: String
+        let kind: String; let url: String; let license: String?; let attribution: String?
+        enum CodingKeys: String, CodingKey { case id, name, category, kind, url, license, attribution
+            case categoryZh = "category_zh" }
+    }
+    struct MediaResponse: Decodable { let media: [MediaItem] }
+
+    struct PlanDay: Decodable, Hashable { let day: Int; let title: String; let body: String }
+    struct RemotePlan: Decodable, Identifiable, Hashable {
+        let id: String; let title: String; let subtitle: String?
+        let category: String; let days: Int; let contentJson: String?
+        enum CodingKeys: String, CodingKey { case id, title, subtitle, category, days
+            case contentJson = "content_json" }
+        var lessons: [PlanDay] {
+            guard let contentJson, let data = contentJson.data(using: .utf8),
+                  let decoded = try? JSONDecoder().decode([PlanDay].self, from: data)
+            else { return [] }
+            return decoded
+        }
+    }
+    struct PlansResponse: Decodable { let plans: [RemotePlan] }
+
+    struct BattleVote: Decodable, Hashable { let choice: String; let n: Int }
+    struct Battle: Decodable, Identifiable, Hashable {
+        let id: String; let question: String; let optionsJson: String
+        let revealAt: Int; let answer: String?; let votes: [BattleVote]
+        enum CodingKeys: String, CodingKey { case id, question, answer, votes
+            case optionsJson = "options_json"; case revealAt = "reveal_at" }
+        var options: [String] {
+            (try? JSONDecoder().decode([String].self, from: Data(optionsJson.utf8))) ?? []
+        }
+        func voteCount(_ option: String) -> Int { votes.first { $0.choice == option }?.n ?? 0 }
+    }
+    struct BattlesResponse: Decodable { let battles: [Battle] }
+
+    struct Favorite: Decodable, Identifiable, Hashable {
+        let id: String; let kind: String; let refId: String
+        enum CodingKeys: String, CodingKey { case id, kind; case refId = "ref_id" }
+    }
+    struct FavoritesResponse: Decodable { let favorites: [Favorite] }
+
+    struct MeStats: Decodable { let favorites: Int; let checkins: Int; let readings: Int; let luck: Int }
+    struct MeUser: Decodable { let id: String; let nickname: String? }
+    struct MeResponse: Decodable { let user: MeUser; let stats: MeStats; let checkinDates: [String] }
+
+    struct ReadingRecord: Decodable, Identifiable, Hashable {
+        let id: String; let school: String; let interpretation: String?; let createdAt: Int
+        enum CodingKeys: String, CodingKey { case id, school, interpretation
+            case createdAt = "created_at" }
+    }
+    struct ReadingsResponse: Decodable { let readings: [ReadingRecord] }
+
+    func books() async throws -> [RemoteBook] {
+        let r: BooksResponse = try await request("books"); return r.books
+    }
+    func chapters(bookId: String) async throws -> [ChapterMeta] {
+        let r: ChaptersResponse = try await request("books/\(bookId)/chapters"); return r.chapters
+    }
+    func chapter(bookId: String, chapterId: String) async throws -> ChapterDetail {
+        let r: ChapterResponse = try await request("books/\(bookId)/chapters/\(chapterId)")
+        return r.chapter
+    }
+    func media(category: String? = nil, kind: String? = nil) async throws -> [MediaItem] {
+        var path = "media"; var q: [String] = []
+        if let category { q.append("category=\(category)") }
+        if let kind { q.append("kind=\(kind)") }
+        if !q.isEmpty { path += "?" + q.joined(separator: "&") }
+        let r: MediaResponse = try await request(path); return r.media
+    }
+    func plans() async throws -> [RemotePlan] {
+        let r: PlansResponse = try await request("plans"); return r.plans
+    }
+    func battles() async throws -> [Battle] {
+        let r: BattlesResponse = try await request("battles"); return r.battles
+    }
+    func voteBattle(id: String, choice: String) async throws {
+        let _: OkResponse = try await request("battles/\(id)/vote", method: "POST",
+                                              body: ["choice": choice], auth: true)
+    }
+    func favorites() async throws -> [Favorite] {
+        let r: FavoritesResponse = try await request("favorites", auth: true); return r.favorites
+    }
+    func addFavorite(kind: String, refId: String) async throws {
+        let _: OkResponse = try await request("favorites", method: "POST",
+                                              body: ["kind": kind, "refId": refId], auth: true)
+    }
+    func removeFavorite(kind: String, refId: String) async throws {
+        let _: OkResponse = try await request("favorites", method: "DELETE",
+                                              body: ["kind": kind, "refId": refId], auth: true)
+    }
+    func me() async throws -> MeResponse { try await request("me", auth: true) }
+    func readings() async throws -> [ReadingRecord] {
+        let r: ReadingsResponse = try await request("readings", auth: true); return r.readings
     }
 
     func logout() { Keychain.token = nil }
