@@ -1,28 +1,110 @@
 import Foundation
+import Security
 
-/// 后端 API 客户端：排盘计算、AI 解读、账号同步走自有后端（计划部署在 Cloudflare）。
-/// 网络层规范：async/await、15 秒超时、失败重试 2 次（指数退避）、错误统一映射为 APIError。
+/// 后端 API 客户端：https://snaptiksave.pro（Cloudflare Workers + D1）。
+/// 约定（见 bubu-backend/src/index.ts）：
+/// - 鉴权 Authorization: Bearer <session token>，token 存 Keychain；
+/// - 错误统一 { error: { code, message } }，message 可直接展示；
+/// - 网络层：async/await、20 秒超时、GET 失败重试 2 次（指数退避）。
 struct APIClient {
-    var baseURL = URL(string: "https://api.example.com")!
+    static let shared = APIClient()
+
+    var baseURL = URL(string: "https://snaptiksave.pro")!
     var session: URLSession = .shared
 
-    struct ReadingRequest: Encodable {
-        let kind: String
-        let payload: [String: String]
+    // MARK: 响应模型
+
+    struct DailyVerse: Decodable {
+        let id: String
+        let date: String
+        let text: String
+        let source: String
+        let likeCount: Int
+
+        enum CodingKeys: String, CodingKey {
+            case id, date, text, source
+            case likeCount = "like_count"
+        }
     }
 
-    struct ReadingResponse: Decodable {
-        let chart: String
-        let title: String
-        let summary: String
-        let points: [String]
-        let advice: String
+    struct DailyResponse: Decodable { let daily: DailyVerse }
+    struct OkResponse: Decodable { let ok: Bool }
+    struct AuthResponse: Decodable { let token: String; let userId: String }
+    struct CheckinResponse: Decodable { let ok: Bool; let days: Int }
+    struct LuckResponse: Decodable { let value: Int }
+
+    struct DivinationResponse: Decodable {
+        let chart: JSONValue
+        let interpretation: String
+        let cached: Bool
+    }
+
+    /// 盘面是后端任意 JSON，先原样接住再格式化展示。
+    enum JSONValue: Decodable {
+        case string(String)
+        case number(Double)
+        case bool(Bool)
+        case object([String: JSONValue])
+        case array([JSONValue])
+        case null
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.singleValueContainer()
+            if c.decodeNil() { self = .null }
+            else if let v = try? c.decode(Bool.self) { self = .bool(v) }
+            else if let v = try? c.decode(Double.self) { self = .number(v) }
+            else if let v = try? c.decode(String.self) { self = .string(v) }
+            else if let v = try? c.decode([String: JSONValue].self) { self = .object(v) }
+            else if let v = try? c.decode([JSONValue].self) { self = .array(v) }
+            else { self = .null }
+        }
+
+        /// 盘面展示文本：对象逐行「键：值」，嵌套缩进。
+        var displayText: String { lines(indent: 0).joined(separator: "\n") }
+
+        private func lines(indent: Int) -> [String] {
+            let pad = String(repeating: "  ", count: indent)
+            switch self {
+            case .string(let v): return [pad + v]
+            case .number(let v):
+                return [pad + (v == v.rounded() ? String(Int(v)) : String(v))]
+            case .bool(let v): return [pad + (v ? "是" : "否")]
+            case .null: return [pad + "—"]
+            case .array(let items):
+                if items.allSatisfy({ if case .object = $0 { return false }; return true }) {
+                    return [pad + items.map { $0.inlineText }.joined(separator: "、")]
+                }
+                return items.flatMap { $0.lines(indent: indent) }
+            case .object(let dict):
+                return dict.keys.sorted().flatMap { key -> [String] in
+                    let value = dict[key]!
+                    switch value {
+                    case .object, .array:
+                        return [pad + key + "："] + value.lines(indent: indent + 1)
+                    default:
+                        return [pad + key + "：" + value.inlineText]
+                    }
+                }
+            }
+        }
+
+        private var inlineText: String {
+            switch self {
+            case .string(let v): return v
+            case .number(let v): return v == v.rounded() ? String(Int(v)) : String(v)
+            case .bool(let v): return v ? "是" : "否"
+            case .null: return "—"
+            case .array(let items): return items.map(\.inlineText).joined(separator: "、")
+            case .object: return displayText
+            }
+        }
     }
 
     enum APIError: LocalizedError, Equatable {
         case offline
         case timeout
-        case server(status: Int)
+        case unauthorized
+        case server(status: Int, message: String?)
         case decoding
         case unknown
 
@@ -30,7 +112,9 @@ struct APIClient {
             switch self {
             case .offline: return "网络不通，检查一下连接再卜。"
             case .timeout: return "等太久了，再试一次。"
-            case .server(let status): return "服务器开小差了（\(status)），稍后再试。"
+            case .unauthorized: return "先登录，登录后才能卜。"
+            case .server(let status, let message):
+                return message ?? "服务器开小差了（\(status)），稍后再试。"
             case .decoding: return "结果没读懂，再试一次。"
             case .unknown: return "出了点问题，再试一次。"
             }
@@ -38,30 +122,51 @@ struct APIClient {
 
         var isRetryable: Bool {
             switch self {
-            case .timeout, .server: return true
+            case .timeout: return true
+            case .server(let status, _): return status >= 500
             default: return false
             }
         }
     }
 
-    func reading(kind: String, payload: [String: String]) async throws -> ReadingResponse {
-        var request = URLRequest(url: baseURL.appendingPathComponent("reading"))
-        request.httpMethod = "POST"
-        request.timeoutInterval = 15
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(ReadingRequest(kind: kind, payload: payload))
+    private struct ErrorBody: Decodable {
+        struct Inner: Decodable { let code: String; let message: String }
+        let error: Inner
+    }
 
+    // MARK: 通用请求
+
+    private func request<T: Decodable>(_ path: String,
+                                       method: String = "GET",
+                                       body: [String: Any]? = nil,
+                                       auth: Bool = false) async throws -> T {
+        var req = URLRequest(url: baseURL.appendingPathComponent(path))
+        req.httpMethod = method
+        req.timeoutInterval = 20
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if auth, let token = Keychain.token {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        if let body {
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+
+        let attempts = method == "GET" ? 3 : 1
         var lastError: APIError = .unknown
-        for attempt in 0..<3 {
+        for attempt in 0..<attempts {
             if attempt > 0 {
                 try? await Task.sleep(nanoseconds: UInt64(attempt) * 500_000_000)
             }
             do {
-                let (data, response) = try await session.data(for: request)
+                let (data, response) = try await session.data(for: req)
                 guard let http = response as? HTTPURLResponse else { throw APIError.unknown }
-                guard http.statusCode == 200 else { throw APIError.server(status: http.statusCode) }
+                guard (200..<300).contains(http.statusCode) else {
+                    let message = (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error.message
+                    if http.statusCode == 401 { throw APIError.unauthorized }
+                    throw APIError.server(status: http.statusCode, message: message)
+                }
                 do {
-                    return try JSONDecoder().decode(ReadingResponse.self, from: data)
+                    return try JSONDecoder().decode(T.self, from: data)
                 } catch {
                     throw APIError.decoding
                 }
@@ -76,5 +181,92 @@ struct APIClient {
             }
         }
         throw lastError
+    }
+
+    // MARK: 接口
+
+    func daily() async throws -> DailyVerse {
+        let r: DailyResponse = try await request("daily")
+        return r.daily
+    }
+
+    func likeDaily(id: String) async throws {
+        let _: OkResponse = try await request("daily/like", method: "POST",
+                                              body: ["dailyId": id], auth: true)
+    }
+
+    func checkIn() async throws -> Int {
+        let r: CheckinResponse = try await request("checkin", method: "POST",
+                                                   body: [:], auth: true)
+        return r.days
+    }
+
+    func tapLuck() async throws -> Int {
+        let r: LuckResponse = try await request("luck/tap", method: "POST",
+                                                body: [:], auth: true)
+        return r.value
+    }
+
+    /// 占卜：后端排盘 + AI 解读。input 含 question 与生日等字段。
+    func divination(school: String, input: [String: Any]) async throws -> DivinationResponse {
+        try await request("divination/\(school)", method: "POST", body: input, auth: true)
+    }
+
+    func sendEmailCode(email: String) async throws {
+        let _: OkResponse = try await request("auth/email/send-code", method: "POST",
+                                              body: ["email": email])
+    }
+
+    func verifyEmail(email: String, code: String) async throws {
+        let r: AuthResponse = try await request(
+            "auth/email/verify", method: "POST",
+            body: ["email": email, "code": code, "device": "ios"])
+        Keychain.token = r.token
+    }
+
+    /// Apple 登录：identityToken 交后端验签（后端验签待补，前端流程先通）。
+    func loginWithApple(identityToken: String) async throws {
+        let r: AuthResponse = try await request(
+            "auth/apple", method: "POST",
+            body: ["identityToken": identityToken, "device": "ios"])
+        Keychain.token = r.token
+    }
+
+    func logout() { Keychain.token = nil }
+    var isLoggedIn: Bool { Keychain.token != nil }
+}
+
+/// Session token 存 Keychain（不进 UserDefaults）。
+enum Keychain {
+    private static let service = "com.lang.bubu.session"
+    private static let account = "session-token"
+
+    static var token: String? {
+        get {
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: account,
+                kSecReturnData as String: true,
+                kSecMatchLimit as String: kSecMatchLimitOne,
+            ]
+            var item: CFTypeRef?
+            guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+                  let data = item as? Data else { return nil }
+            return String(data: data, encoding: .utf8)
+        }
+        set {
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: account,
+            ]
+            SecItemDelete(query as CFDictionary)
+            guard let newValue, let data = newValue.data(using: .utf8) else { return }
+            var attrs = query
+            attrs[kSecValueData as String] = data
+            attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            SecItemAdd(attrs as CFDictionary, nil)
+        }
     }
 }

@@ -9,6 +9,8 @@ final class BubuStore: ObservableObject {
     @Published var favorites: Set<String> { didSet { defaults.set(Array(favorites), forKey: "favorites") } }
     @Published var profile: BirthProfile { didSet { saveProfile() } }
     @Published var nickname: String { didSet { defaults.set(nickname, forKey: "nickname") } }
+    /// 登录态（token 在 Keychain，见 APIClient）。未登录时全部走本地兜底。
+    @Published var isLoggedIn: Bool = APIClient.shared.isLoggedIn
 
     private let defaults = UserDefaults.standard
 
@@ -39,7 +41,33 @@ final class BubuStore: ObservableObject {
 
     var checkedInToday: Bool { checkinDays.contains(key(for: Date())) }
 
-    func checkIn() { checkinDays.insert(key(for: Date())) }
+    func checkIn() {
+        checkinDays.insert(key(for: Date()))
+        syncCheckIn()
+    }
+
+    /// 打卡同步后端；失败不影响本地连卜。
+    func syncCheckIn() {
+        guard isLoggedIn else { return }
+        Task { _ = try? await APIClient.shared.checkIn() }
+    }
+
+    /// 攒好运同步后端，服务端值为准；失败保留本地值。
+    func syncLuckTap() {
+        guard isLoggedIn else { return }
+        Task { @MainActor in
+            if let value = try? await APIClient.shared.tapLuck(), value > luck {
+                luck = value
+            }
+        }
+    }
+
+    func refreshLoginState() { isLoggedIn = APIClient.shared.isLoggedIn }
+
+    func logout() {
+        APIClient.shared.logout()
+        isLoggedIn = false
+    }
 
     /// 连卜天数：从今天（或昨天）往前连续计数。
     var streak: Int {
