@@ -1,7 +1,9 @@
 import SwiftUI
 
 /// 发现页：照 YouVersion Discover——大标题 / 搜索 / 筛选胶囊 /
-/// 「按状态找」情绪色块 / 21派入口卡 / 热门计划横滑 / 推荐卡。
+/// 「按状态找」情绪色块 / 21派入口卡 / 热门计划横滑 / 擂台 / 推荐卡。
+/// 热门计划接 /plans（拉不到本地 PlanData 兜底）、擂台接 /battles、
+/// 推荐接 /media 真条目；拉不到显示真实空状态/课程入口，不造假。
 /// 占卜本体（21派列表与玩法）在占卜页（DivinationView）。
 
 struct Mood: Identifiable {
@@ -35,9 +37,31 @@ enum MoodData {
 
 
 struct DiscoverView: View {
+    @EnvironmentObject private var store: BubuStore
     @State private var query = ""
     @State private var filter = "全部"
+    @State private var remotePlans: [APIClient.RemotePlan] = []
+    @State private var battles: [APIClient.Battle] = []
+    @State private var battlesLoaded = false
+    @State private var battlesFailed = false
+    @State private var mediaItems: [APIClient.MediaItem] = []
     private let filters = ["全部", "计划", "练功", "玩法"]
+
+    private func loadRemote() async {
+        if let plans = try? await APIClient.shared.plans(), !plans.isEmpty {
+            remotePlans = plans
+        }
+        do {
+            battles = try await APIClient.shared.battles()
+            battlesFailed = false
+        } catch {
+            battlesFailed = battles.isEmpty
+        }
+        battlesLoaded = true
+        if let media = try? await APIClient.shared.media(), !media.isEmpty {
+            mediaItems = Array(media.prefix(3))
+        }
+    }
 
     private var matchedSchools: [School] {
         guard !query.isEmpty else { return SeedData.schools }
@@ -75,8 +99,11 @@ struct DiscoverView: View {
                         if filter == "全部" || filter == "计划" {
                             planTeaser.riseIn(5)
                         }
+                        if filter == "全部" || filter == "玩法" {
+                            arenaSection.riseIn(6)
+                        }
                         if filter == "全部" || filter == "练功" {
-                            recommendCard.riseIn(6)
+                            recommendCard.riseIn(7)
                         }
                     } else {
                         searchResults.riseIn(3)
@@ -88,6 +115,7 @@ struct DiscoverView: View {
             }
             .background(DS.ColorToken.background)
             .navigationBarTitleDisplayMode(.inline)
+            .task { await loadRemote() }
     }
 
     // MARK: 按状态找
@@ -152,14 +180,20 @@ struct DiscoverView: View {
         .accessibilityLabel("21派真排盘，心里没底卜一下")
     }
 
-    // MARK: 热门计划横滑
+    // MARK: 热门计划横滑（/plans 真数据；拉不到 PlanData 兜底，进度都是真的）
+
+    /// 展示用计划：远端优先（Plan(remote:) 带 lessons），本地 PlanData 兜底；
+    /// 进度展示一律读 store.planDone 真进度，不用 Plan.doneDays。
+    private var displayPlans: [Plan] {
+        remotePlans.isEmpty ? PlanData.plans : remotePlans.map { Plan(remote: $0) }
+    }
 
     private var planTeaser: some View {
         VStack(alignment: .leading, spacing: 12) {
             SectionHeader(title: "热门计划")
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
-                    ForEach(PlanData.plans) { plan in
+                    ForEach(displayPlans) { plan in
                         NavigationLink {
                             PlanDetailView(plan: plan)
                         } label: {
@@ -173,7 +207,10 @@ struct DiscoverView: View {
                                     Text(plan.title)
                                         .font(.system(size: 15, weight: .semibold))
                                         .foregroundStyle(DS.ColorToken.textPrimary)
-                                    Text("\(plan.days) 天")
+                                        .lineLimit(1)
+                                    Text(store.planDone(plan.id).isEmpty
+                                         ? "\(plan.days) 天"
+                                         : "\(plan.days) 天 · 已完成 \(store.planDone(plan.id).count) 天")
                                         .font(DS.FontToken.caption)
                                         .foregroundStyle(DS.ColorToken.textSecondary)
                                 }
@@ -188,6 +225,7 @@ struct DiscoverView: View {
                             .shadow(color: .black.opacity(0.04), radius: 8, y: 2)
                         }
                         .buttonStyle(PressableStyle())
+                        .accessibilityLabel("\(plan.title)，\(plan.days)天")
                     }
                 }
                 .padding(.vertical, 2)
@@ -196,11 +234,118 @@ struct DiscoverView: View {
         }
     }
 
-    // MARK: 推荐卡
+    // MARK: 擂台区（/battles 真数据；空显示真实空状态）
+
+    private var arenaSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(title: "今日擂台")
+            if !battlesLoaded {
+                LoadingView(message: "擂台加载中…")
+                    .dsCard()
+            } else if battlesFailed {
+                EmptyStateView(icon: "wifi.slash",
+                               title: "擂台没拉到",
+                               message: "网络不通或服务器开小差，稍后再试。",
+                               actionTitle: "重试") {
+                    battlesLoaded = false
+                    Task { await loadRemote() }
+                }
+                .dsCard()
+            } else if battles.isEmpty {
+                EmptyStateView(icon: "flag",
+                               title: "擂台还没开",
+                               message: "开擂后这里能站队投票，明天开奖。")
+                    .dsCard()
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(battles.enumerated()), id: \.element.id) { index, battle in
+                        NavigationLink {
+                            ArenaView()
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(battle.question)
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(DS.ColorToken.textPrimary)
+                                    .multilineTextAlignment(.leading)
+                                Text(battleSubtitle(battle))
+                                    .font(DS.FontToken.caption)
+                                    .foregroundStyle(DS.ColorToken.textSecondary)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 11)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PressableStyle())
+                        .accessibilityLabel("擂台：\(battle.question)，\(battleSubtitle(battle))")
+                        if index < battles.count - 1 {
+                            Divider().overlay(DS.ColorToken.separator)
+                        }
+                    }
+                }
+                .dsCard()
+            }
+        }
+    }
+
+    private func battleSubtitle(_ battle: APIClient.Battle) -> String {
+        if let answer = battle.answer, !answer.isEmpty {
+            return "已开奖：\(answer)"
+        }
+        let total = battle.options.reduce(0) { $0 + battle.voteCount($1) }
+        let optionsText = battle.options.joined(separator: " / ")
+        return total > 0 ? "\(optionsText) · \(total) 票" : optionsText
+    }
+
+    // MARK: 推荐卡（/media 真条目；拉不到保留静心课程入口，不造假）
 
     private var recommendCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             SectionHeader(title: "为你推荐")
+            if mediaItems.isEmpty {
+                courseEntryCard
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(mediaItems.enumerated()), id: \.element.id) { index, item in
+                        HStack(spacing: 14) {
+                            Image(systemName: item.kind == "video"
+                                  ? "play.rectangle" : "waveform")
+                                .font(.system(size: 17))
+                                .frame(width: 38, height: 38)
+                                .background(Color.primary.opacity(0.05), in: Circle())
+                                .foregroundStyle(DS.ColorToken.textPrimary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.name)
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(DS.ColorToken.textPrimary)
+                                    .lineLimit(1)
+                                Text(item.categoryZh)
+                                    .font(DS.FontToken.caption)
+                                    .foregroundStyle(DS.ColorToken.textSecondary)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.vertical, 10)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("\(item.name)，\(item.categoryZh)")
+                        if index < mediaItems.count - 1 {
+                            Divider()
+                                .overlay(DS.ColorToken.separator)
+                                .padding(.leading, 52)
+                        }
+                    }
+                }
+                .dsCard()
+            }
+        }
+    }
+
+    private var courseEntryCard: some View {
+        let course = SeedData.courses.first { $0.id == "meditation" }
+            ?? SeedData.courses[0]
+        return NavigationLink {
+            CourseDetailView(course: course)
+        } label: {
             HStack(spacing: 16) {
                 VStack(alignment: .leading, spacing: 5) {
                     Text("引导静心")
@@ -209,7 +354,8 @@ struct DiscoverView: View {
                     Text("培养一种安顿自己的节奏")
                         .font(DS.FontToken.title)
                         .foregroundStyle(DS.ColorToken.textPrimary)
-                    Text("▶ 2-5 分钟")
+                        .multilineTextAlignment(.leading)
+                    Text("▶ \(course.name) · \(course.minutes) 分钟")
                         .font(DS.FontToken.sub)
                         .foregroundStyle(DS.ColorToken.textSecondary)
                 }
@@ -221,9 +367,9 @@ struct DiscoverView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
             .dsCard()
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("为你推荐，引导静心，培养一种安顿自己的节奏，2到5分钟")
         }
+        .buttonStyle(PressableStyle())
+        .accessibilityLabel("为你推荐，引导静心，培养一种安顿自己的节奏，\(course.name)\(course.minutes)分钟")
     }
 
     // MARK: 搜索结果
