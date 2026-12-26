@@ -6,28 +6,8 @@ import UIKit
 struct BubuApp: App {
     @StateObject private var store = BubuStore()
 
-    init() {
-        // Tab 栏：选中黑、未选灰，图标约 22pt、字 10pt。
-        let appearance = UITabBarAppearance()
-        appearance.configureWithOpaqueBackground()
-        appearance.backgroundColor = .systemBackground
-        appearance.shadowColor = UIColor.black.withAlphaComponent(0.06)
-
-        let normal = appearance.stackedLayoutAppearance.normal
-        normal.iconColor = UIColor(red: 0.62, green: 0.62, blue: 0.64, alpha: 1)
-        normal.titleTextAttributes = [
-            .font: UIFont.systemFont(ofSize: 10),
-            .foregroundColor: UIColor(red: 0.62, green: 0.62, blue: 0.64, alpha: 1),
-        ]
-        let selected = appearance.stackedLayoutAppearance.selected
-        selected.iconColor = .label
-        selected.titleTextAttributes = [
-            .font: UIFont.systemFont(ofSize: 10, weight: .semibold),
-            .foregroundColor: UIColor.label,
-        ]
-        UITabBar.appearance().standardAppearance = appearance
-        UITabBar.appearance().scrollEdgeAppearance = appearance
-    }
+    // 不自定义 Tab 栏外观：iOS 26 自动给透明胶囊（Liquid Glass），
+    // 旧系统是系统默认栏。自定义 opaque appearance 会把胶囊压没。
 
     var body: some Scene {
         WindowGroup {
