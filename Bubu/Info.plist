@@ -39,5 +39,7 @@
 	<!-- 权限说明：当前版本不申请相机/定位/通知等系统权限。
 	     后续若加每日提醒，需在此添加 NSUserNotificationUsageDescription 并在 App 内说明用途；
 	     若加面相手相拍照，需添加 NSCameraUsageDescription 与 NSPhotoLibraryUsageDescription。 -->
+<key>ITSAppUsesNonExemptEncryption</key>
+<false/>
 </dict>
 </plist>
