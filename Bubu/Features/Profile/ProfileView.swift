@@ -31,7 +31,7 @@ struct ProfileView: View {
                 }
                 .padding(.horizontal, DS.Spacing.page)
                 .padding(.top, 10)
-                .padding(.bottom, 28)
+                .padding(.bottom, 36)
             }
             .background(DS.ColorToken.background)
             .toolbar(.hidden, for: .navigationBar)
