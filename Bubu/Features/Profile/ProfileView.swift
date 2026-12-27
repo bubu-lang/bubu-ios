@@ -348,7 +348,7 @@ struct ProfileView: View {
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(PressableStyle())
+            .buttonStyle(.plain)
             .accessibilityLabel(store.nickname.isEmpty
                                 ? "编辑资料，设置昵称"
                                 : "编辑资料，\(store.nickname)")
@@ -524,7 +524,7 @@ struct ProfileView: View {
                     .padding(.vertical, 10)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(PressableStyle())
+                .buttonStyle(.plain)
                 .accessibilityLabel("喜欢的章节：\(item.bookTitle ?? "")，\(item.chapterTitle ?? "")")
             }
             Button {
@@ -658,7 +658,7 @@ struct ProfileView: View {
                         .padding(.vertical, 10)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(PressableStyle())
+                    .buttonStyle(.plain)
                     .accessibilityLabel("\(schoolName(record.school))占卜记录，\(readingDateText(record.createdAt))")
                     if index < readings.count - 1 {
                         Divider()
@@ -1167,7 +1167,7 @@ struct EditProfileView: View {
                     .padding(.vertical, 4)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(PressableStyle())
+                .buttonStyle(.plain)
                 .dsCard()
                 .riseIn(3)
                 .accessibilityLabel("生日档案")
