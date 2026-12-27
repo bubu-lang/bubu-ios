@@ -307,6 +307,9 @@ struct DiscoverView: View {
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(mediaItems.enumerated()), id: \.element.id) { index, item in
+                        NavigationLink {
+                            CourseDetailView(course: courseForMedia(item))
+                        } label: {
                         HStack(spacing: 14) {
                             Image(systemName: item.kind == "video"
                                   ? "play.rectangle" : "waveform")
@@ -324,9 +327,14 @@ struct DiscoverView: View {
                                     .foregroundStyle(DS.ColorToken.textSecondary)
                             }
                             Spacer(minLength: 0)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(DS.ColorToken.textSecondary.opacity(0.6))
                         }
                         .padding(.vertical, 10)
-                        .accessibilityElement(children: .combine)
+                        .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PressableStyle())
                         .accessibilityLabel("\(item.name)，\(item.categoryZh)")
                         if index < mediaItems.count - 1 {
                             Divider()
@@ -338,6 +346,16 @@ struct DiscoverView: View {
                 .dsCard()
             }
         }
+    }
+
+    private func courseForMedia(_ item: APIClient.MediaItem) -> Course {
+        let map = ["baduanjin":"baduanjin","wuqinxi":"wuqinxi","yijinjing":"yijinjing",
+                   "taichi":"taiji","zhanzhuang":"zhanzhuang","paibaxu":"paibaxu",
+                   "yoga":"yoga-morning","breathing":"breath478","meditation":"meditation",
+                   "sleep":"sleep-sound","audio":"sleep-sound","morning":"yoga-morning",
+                   "stretching":"yoga-neck"]
+        let id = map[item.category] ?? "meditation"
+        return SeedData.courses.first { $0.id == id } ?? SeedData.courses[0]
     }
 
     private var courseEntryCard: some View {
