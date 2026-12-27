@@ -1,10 +1,14 @@
 import SwiftUI
+import UIKit
 
 /// 占卜页（招牌页）：山水头卡 / 合盘·擂台·解梦·择日·攒好运 / 21派分组列表。
 /// 搜索、情绪色块、热门计划在发现页（DiscoverView）。
 @MainActor
 final class DivinationViewModel: ObservableObject {
     @Published var question: String = ""
+    @Published var name: String = ""
+    @Published var detail: String = ""
+    @Published var coinText: String = ""
     @Published var tarotDraws: [Calc.TarotDraw] = []
     @Published var pillars: (year: String, month: String, day: String, hour: String)?
     @Published var isLoading = false
@@ -18,16 +22,36 @@ final class DivinationViewModel: ObservableObject {
         guard !isLoading else { return }
         isLoading = true
         errorMessage = nil
-        let input: [String: Any] = [
-            "question": question,
-            "useLunar": profile.useLunar,
-            "year": profile.year,
-            "month": profile.month,
-            "day": profile.day,
-            "isLeapMonth": profile.isLeapMonth,
-            "hourBranch": profile.hourBranch,
-            "birthplace": profile.birthplace,
+        let hourIndex = Calc.branches.firstIndex {
+            profile.hourBranch.hasPrefix($0)
+        } ?? 7
+        let birth: [String: Any] = profile.useLunar
+            ? ["calendar": "lunar",
+               "lunarYear": profile.year,
+               "lunarMonth": profile.month,
+               "lunarDay": profile.day,
+               "lunarLeap": profile.isLeapMonth,
+               "hourBranch": hourIndex,
+               "city": profile.birthplace]
+            : ["calendar": "solar",
+               "date": String(format: "%04d-%02d-%02d",
+                              profile.year, profile.month, profile.day),
+               "hourBranch": hourIndex,
+               "city": profile.birthplace]
+        var input: [String: Any] = [
+            "question": question.trimmingCharacters(in: .whitespacesAndNewlines),
+            "birth": birth,
         ]
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedName.isEmpty { input["name"] = trimmedName }
+        let trimmedDetail = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedDetail.isEmpty { input["detail"] = trimmedDetail }
+        let coins = coinText
+            .split(whereSeparator: { !$0.isNumber })
+            .compactMap { Int($0) }
+            .filter { (6...9).contains($0) }
+        if coins.count == 6 { input["coinValues"] = coins }
+        if school.id == "tarot" { input["spread"] = "three" }
         Task { @MainActor in
             defer { isLoading = false }
             do {
@@ -287,6 +311,7 @@ struct SchoolDetailView: View {
     let school: School
     @EnvironmentObject private var store: BubuStore
     @StateObject private var viewModel = DivinationViewModel()
+    @State private var showLogin = false
 
     var body: some View {
         ScrollView {
@@ -303,19 +328,7 @@ struct SchoolDetailView: View {
                 }
                 .riseIn(0)
 
-                Group {
-                    if school.id == "tarot" {
-                        tarotSection
-                    } else if school.id == "bazi" {
-                        baziSection
-                    } else {
-                        EmptyStateView(icon: "sparkles",
-                                       title: "后端排盘",
-                                       message: "这一派的盘面由后端确定性计算，解读只照盘面。填好问题，点下面「卜一下」出盘。")
-                            .dsCard()
-                    }
-                }
-                .riseIn(1)
+                schoolInputs.riseIn(1)
 
                 backendSection.riseIn(2)
 
@@ -332,12 +345,86 @@ struct SchoolDetailView: View {
         .background(DS.ColorToken.background)
         .navigationTitle(school.name)
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showLogin) {
+            LoginView().environmentObject(store)
+        }
+        .onChange(of: store.isLoggedIn) { _, loggedIn in
+            if loggedIn { viewModel.errorMessage = nil }
+        }
+    }
+
+    private var needsBirth: Bool {
+        ["bazi", "ziwei", "astrology", "numerology", "vedic",
+         "indian-numerology", "kyusei", "maya", "celtic", "hepan"]
+            .contains(school.id)
+    }
+
+    @ViewBuilder
+    private var schoolInputs: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if needsBirth {
+                BirthInputView(profile: $store.profile)
+            }
+            if ["xingming", "indian-numerology", "numerology"].contains(school.id) {
+                inputField("要看的名字", text: $viewModel.name)
+            }
+            if school.id == "cezi" {
+                inputField("随手写一个字", text: $viewModel.name)
+            }
+            if school.id == "fengshui" {
+                inputField("房屋坐向与户型，如：坐北朝南，两室一厅",
+                           text: $viewModel.detail)
+            }
+            if school.id == "liuyao" {
+                inputField("手动摇卦爻值（选填，6 个 6-9，如 7 8 7 9 8 7）",
+                           text: $viewModel.coinText)
+                    .keyboardType(.numbersAndPunctuation)
+            }
+            if school.id == "hepan" {
+                NavigationLink {
+                    CompatibilityView()
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("去填对方生日合盘")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(DS.ColorToken.textPrimary)
+                            Text("合盘要两个人的生日，单独一页填。")
+                                .font(DS.FontToken.caption)
+                                .foregroundStyle(DS.ColorToken.textSecondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .foregroundStyle(DS.ColorToken.textSecondary)
+                    }
+                    .padding(16)
+                    .background(DS.ColorToken.card,
+                                in: RoundedRectangle(cornerRadius: DS.Radius.card,
+                                                     style: .continuous))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle())
+            }
+        }
+    }
+
+    private func inputField(_ prompt: String,
+                            text: Binding<String>) -> some View {
+        TextField(prompt, text: text)
+            .font(DS.FontToken.body)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 48)
+            .background(DS.ColorToken.card,
+                        in: RoundedRectangle(cornerRadius: DS.Radius.small,
+                                             style: .continuous))
+            .submitLabel(.done)
+            .accessibilityLabel(prompt)
     }
 
     /// 后端排盘+解读：所有流派统一入口。
     private var backendSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if school.id != "tarot" {
+            if school.id != "hepan" {
                 TextField("心中所问之事（可空）", text: $viewModel.question)
                     .font(DS.FontToken.body)
                     .padding(.horizontal, 14)
@@ -346,7 +433,18 @@ struct SchoolDetailView: View {
                                 in: RoundedRectangle(cornerRadius: DS.Radius.small, style: .continuous))
                     .accessibilityLabel("心中所问之事")
             }
+            if school.id != "hepan" {
             Button {
+                guard store.isLoggedIn else {
+                    showLogin = true
+                    return
+                }
+                if ["xingming", "cezi"].contains(school.id),
+                   viewModel.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    viewModel.errorMessage = school.id == "cezi"
+                        ? "先写一个要测的字。" : "先填要看的名字。"
+                    return
+                }
                 viewModel.submitBackend(school: school, profile: store.profile)
             } label: {
                 HStack(spacing: 8) {
@@ -364,6 +462,7 @@ struct SchoolDetailView: View {
             .buttonStyle(PressableStyle())
             .disabled(viewModel.isLoading)
             .accessibilityLabel("提交后端排盘解读")
+            }
 
             if let chart = viewModel.backendChart {
                 VStack(alignment: .leading, spacing: 8) {
@@ -392,7 +491,39 @@ struct SchoolDetailView: View {
                 .dsCard()
                 .accessibilityElement(children: .combine)
             }
+            if viewModel.backendChart != nil || viewModel.backendInterpretation != nil {
+                HStack(spacing: 12) {
+                    Button {
+                        UIPasteboard.general.string = resultText
+                        viewModel.errorMessage = "已复制盘面和解读。"
+                    } label: {
+                        Label("复制", systemImage: "doc.on.doc")
+                            .font(.system(size: 14, weight: .semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(DS.ColorToken.card, in: Capsule())
+                            .overlay(Capsule().stroke(DS.ColorToken.separator, lineWidth: 1))
+                    }
+                    .buttonStyle(PressableStyle())
+                    ShareLink(item: resultText) {
+                        Label("分享", systemImage: "square.and.arrow.up")
+                            .font(.system(size: 14, weight: .semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(DS.ColorToken.card, in: Capsule())
+                            .overlay(Capsule().stroke(DS.ColorToken.separator, lineWidth: 1))
+                    }
+                    .buttonStyle(PressableStyle())
+                }
+                .foregroundStyle(DS.ColorToken.textPrimary)
+            }
         }
+    }
+
+    private var resultText: String {
+        ["【卜卜·\(school.name)】",
+         viewModel.backendChart.map { "盘面：\n\($0)" },
+         viewModel.backendInterpretation.map { "解读：\n\($0)" }]
+            .compactMap { $0 }
+            .joined(separator: "\n\n")
     }
 
     private var tarotSection: some View {
@@ -628,6 +759,7 @@ struct CompatibilityView: View {
 /// 今日擂台：接 /battles 真列表 + 真票数，投票走 voteBattle；
 /// 未登录先引导登录；没开擂显示真实空状态，不编造选项。
 struct ArenaView: View {
+    var focusBattleId: String? = nil
     @EnvironmentObject private var store: BubuStore
     @State private var battles: [APIClient.Battle] = []
     @State private var loaded = false
@@ -638,6 +770,7 @@ struct ArenaView: View {
     @State private var showLogin = false
 
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: DS.Spacing.cardGap) {
                 if !loaded {
@@ -662,6 +795,7 @@ struct ArenaView: View {
                 } else {
                     ForEach(Array(battles.enumerated()), id: \.element.id) { index, battle in
                         battleCard(battle)
+                            .id(battle.id)
                             .riseIn(index)
                     }
                 }
@@ -680,7 +814,16 @@ struct ArenaView: View {
         .background(DS.ColorToken.background)
         .navigationTitle("擂台")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await load() }
+        .task {
+            await load()
+            if let focusBattleId {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                withAnimation(.easeInOut(duration: 0.35)) {
+                    proxy.scrollTo(focusBattleId, anchor: .top)
+                }
+            }
+        }
+        }
         .sheet(isPresented: $showLogin) {
             LoginView()
                 .environmentObject(store)
@@ -690,6 +833,11 @@ struct ArenaView: View {
     private func load() async {
         do {
             battles = try await APIClient.shared.battles()
+            for battle in battles {
+                if let choice = battle.myChoice {
+                    votedChoice[battle.id] = choice
+                }
+            }
             loadFailed = false
         } catch {
             if battles.isEmpty { loadFailed = true }
@@ -736,14 +884,15 @@ struct ArenaView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableStyle())
-                .disabled(revealed || votingBattleId == battle.id)
+                .disabled(revealed || votingBattleId == battle.id
+                          || votedChoice[battle.id] != nil)
                 .accessibilityLabel("站队\(option)，\(count)票\(votedChoice[battle.id] == option ? "，已站队" : "")")
                 if index < battle.options.count - 1 {
                     Divider().overlay(DS.ColorToken.separator)
                 }
             }
             if let choice = votedChoice[battle.id], !revealed {
-                Text("已站\(choice)，明天开奖。")
+                Text("已站\(choice)，明天开奖。站队后不能改。")
                     .font(DS.FontToken.sub)
                     .foregroundStyle(DS.ColorToken.textSecondary)
                     .padding(.top, 8)
@@ -769,6 +918,11 @@ struct ArenaView: View {
                 // 投票后重拉真票数。
                 if let fetched = try? await APIClient.shared.battles() {
                     battles = fetched
+                    for battle in fetched {
+                        if let choice = battle.myChoice {
+                            votedChoice[battle.id] = choice
+                        }
+                    }
                 }
             } catch {
                 message = (error as? LocalizedError)?.errorDescription
