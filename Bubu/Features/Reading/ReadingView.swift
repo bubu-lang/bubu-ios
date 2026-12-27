@@ -4,7 +4,10 @@ import AVFoundation
 
 /// 经典页展示用书目：远程书（/books 真数据）与本地 Seed 兜底书统一成一种行模型，
 /// 详情页再按 remote / local 分流（远程拉章节接口，本地直接用 Seed 章节）。
-struct ReadingDisplayBook: Identifiable {
+struct ReadingDisplayBook: Identifiable, Equatable {
+    static func == (lhs: ReadingDisplayBook, rhs: ReadingDisplayBook) -> Bool {
+        lhs.id == rhs.id && lhs.title == rhs.title && lhs.subtitle == rhs.subtitle
+    }
     let id: String
     let title: String
     let layer: String          // 卜书 / 静心 / 哲学
@@ -44,22 +47,50 @@ struct ReadingDisplayBook: Identifiable {
 /// 书单优先拉后端 /books（112 本），拉不到或为空时用 SeedData 14 本兜底并标「离线样本」。
 @MainActor
 final class ReadingViewModel: ObservableObject {
-    @Published var query: String = ""
+    @Published var query: String = "" {
+        didSet { scheduleFilter() }
+    }
     @Published private(set) var books: [ReadingDisplayBook] = []
+    /// 预计算分组（body 不再过滤）：[(分类, 书目)]，搜索防抖后更新。
+    @Published private(set) var sections: [(layer: String, books: [ReadingDisplayBook])] = []
     @Published private(set) var isLoading = true
     @Published private(set) var isOffline = false
 
     private var didLoad = false
     private var isFetching = false
+    private var filterTask: Task<Void, Never>?
+    private let layers = ["卜书", "静心", "哲学"]
 
-    var filteredBooks: [ReadingDisplayBook] {
+    var isSearching: Bool {
+        !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    var hasResults: Bool { sections.contains { !$0.books.isEmpty } }
+
+    private func scheduleFilter() {
+        filterTask?.cancel()
+        filterTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 220_000_000)
+            guard !Task.isCancelled else { return }
+            rebuildSections()
+        }
+    }
+
+    private func rebuildSections() {
         let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !keyword.isEmpty else { return books }
-        let lowered = keyword.lowercased()
-        return books.filter {
-            $0.title.contains(keyword)
-                || $0.author.lowercased().contains(lowered)
-                || $0.intro.contains(keyword)
+        let filtered: [ReadingDisplayBook]
+        if keyword.isEmpty {
+            filtered = books
+        } else {
+            let lowered = keyword.lowercased()
+            filtered = books.filter {
+                $0.title.contains(keyword)
+                    || $0.author.lowercased().contains(lowered)
+                    || $0.intro.contains(keyword)
+            }
+        }
+        sections = layers.compactMap { layer in
+            let group = filtered.filter { $0.layer == layer }
+            return group.isEmpty ? nil : (layer: layer, books: group)
         }
     }
 
@@ -73,9 +104,9 @@ final class ReadingViewModel: ObservableObject {
         didLoad = true
         isFetching = true
         isLoading = true
-        let remote = try? await APIClient.shared.books()
+        let script = UserDefaults.standard.string(forKey: "reading.script") ?? "simp"
+        let remote = try? await APIClient.shared.books(script: script)
         isFetching = false
-        // 视图消失导致的取消不算失败：保持加载态，下次出现重新拉。
         guard !Task.isCancelled else {
             didLoad = false
             return
@@ -87,6 +118,7 @@ final class ReadingViewModel: ObservableObject {
             books = SeedData.books.map(ReadingDisplayBook.init(local:))
             isOffline = true
         }
+        rebuildSections()
         isLoading = false
     }
 
@@ -146,14 +178,24 @@ struct BookCoverView: View {
         self.init(title: book.title, coverID: book.id, width: width, height: height)
     }
 
+    /// 按书名长度预选字号，避免 minimumScaleFactor 的多轮 shrink-to-fit 测量（滚动卡顿源）。
+    private var coverFontSize: CGFloat {
+        let base = width * 0.3
+        switch title.count {
+        case ...4: return base
+        case 5...8: return base * 0.85
+        case 9...14: return base * 0.72
+        default: return base * 0.6
+        }
+    }
+
     var body: some View {
         let colors = BookCover.colors(forID: coverID)
         Text(title)
-            .font(.system(size: width * 0.3, weight: .semibold, design: .serif))
+            .font(.system(size: coverFontSize, weight: .semibold, design: .serif))
             .foregroundStyle(colors.1)
             .multilineTextAlignment(.center)
             .lineLimit(4)
-            .minimumScaleFactor(0.5)
             .padding(4)
             .frame(width: width, height: height)
             .background(colors.0,
@@ -165,12 +207,13 @@ struct BookCoverView: View {
 struct ReadingView: View {
     @EnvironmentObject private var store: BubuStore
     @StateObject private var viewModel = ReadingViewModel()
-    private let layers = ["卜书", "静心", "哲学"]
 
     var body: some View {
         NavigationStack {
+            // 单层扁平 LazyVStack：分类标题与书行都是同层 item，
+            // 懒加载真正按视口实现（嵌套 LazyVStack 会整段全量实现，112 本滚动卡顿主因）。
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: DS.Spacing.cardGap) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     HStack(alignment: .firstTextBaseline) {
                         Text("经典")
                             .font(DS.FontToken.pageTitle)
@@ -187,46 +230,41 @@ struct ReadingView: View {
                             .accessibilityLabel("当前是离线样本，点此重新加载书单")
                         }
                     }
-                    .riseIn(0)
+                    .padding(.bottom, 14)
 
                     SearchField(text: $viewModel.query, prompt: "搜书名、作者、简介")
-                        .riseIn(1)
+                        .padding(.bottom, 14)
 
-                    if viewModel.query.isEmpty {
-                        continueCard.riseIn(2)
+                    if !viewModel.isSearching {
+                        continueCard
+                            .padding(.bottom, 6)
                     }
 
                     if viewModel.isLoading && viewModel.books.isEmpty {
                         LoadingView(message: "正在翻书架…")
                             .dsCard()
-                    } else if viewModel.filteredBooks.isEmpty {
+                    } else if !viewModel.hasResults {
                         EmptyStateView(icon: "book.closed",
                                        title: "没找到这本书",
                                        message: "换个书名或作者试试。")
                             .dsCard()
                     } else {
-                        ForEach(Array(layers.enumerated()), id: \.offset) { layerIndex, layer in
-                            let books = viewModel.filteredBooks.filter { $0.layer == layer }
-                            if !books.isEmpty {
-                                LazyVStack(alignment: .leading, spacing: 0) {
-                                    SectionHeader(title: layer)
-                                        .padding(.top, 10)
-                                        .padding(.bottom, 6)
-                                    ForEach(Array(books.enumerated()), id: \.element.id) { index, book in
-                                        NavigationLink {
-                                            destination(for: book)
-                                        } label: {
-                                            bookRow(book)
-                                        }
-                                        .buttonStyle(PressableStyle())
-                                        if index < books.count - 1 {
-                                            Divider()
-                                                .overlay(DS.ColorToken.separator)
-                                                .padding(.leading, 60)
-                                        }
-                                    }
+                        ForEach(viewModel.sections, id: \.layer) { section in
+                            SectionHeader(title: section.layer)
+                                .padding(.top, 16)
+                                .padding(.bottom, 6)
+                            ForEach(section.books) { book in
+                                NavigationLink {
+                                    destination(for: book)
+                                } label: {
+                                    BookRowView(book: book)
                                 }
-                                .riseIn(3 + layerIndex)
+                                .buttonStyle(PressableStyle())
+                                if book.id != section.books.last?.id {
+                                    Divider()
+                                        .overlay(DS.ColorToken.separator)
+                                        .padding(.leading, 60)
+                                }
                             }
                         }
                     }
@@ -255,7 +293,13 @@ struct ReadingView: View {
         }
     }
 
-    private func bookRow(_ book: ReadingDisplayBook) -> some View {
+}
+
+/// 书行独立 View + Equatable，SwiftUI 可跳过未变行重建。
+private struct BookRowView: View, Equatable {
+    let book: ReadingDisplayBook
+
+    var body: some View {
         HStack(spacing: 16) {
             BookCoverView(title: book.title, coverID: book.id)
             VStack(alignment: .leading, spacing: 3) {
@@ -277,7 +321,9 @@ struct ReadingView: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(book.title)，\(book.subtitle)")
     }
+}
 
+extension ReadingView {
     // MARK: 继续读（真记录，不造假进度）
 
     private var lastRead: (bookId: String, bookTitle: String,
@@ -440,7 +486,9 @@ struct BookDetailView: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: DS.Spacing.cardGap) {
+            // 单层扁平 LazyVStack：章节行与头部同层，几百章按视口懒实现；
+            // 不再嵌套 LazyVStack + 整卡 dsCard 阴影（离屏渲染卡顿）。
+            LazyVStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 18) {
                     BookCoverView(title: title, coverID: coverID, width: 72, height: 96)
                     VStack(alignment: .leading, spacing: 5) {
@@ -464,15 +512,11 @@ struct BookDetailView: View {
                     Spacer(minLength: 0)
                 }
                 .dsCard()
-                .riseIn(0)
+                .padding(.bottom, 14)
 
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    SectionHeader(title: "章节")
-                        .padding(.bottom, 4)
-                    chapterList
-                }
-                .dsCard()
-                .riseIn(1)
+                SectionHeader(title: "章节")
+                    .padding(.bottom, 4)
+                chapterList
             }
             .padding(.horizontal, DS.Spacing.page)
             .padding(.top, 8)
@@ -488,7 +532,7 @@ struct BookDetailView: View {
     private var chapterList: some View {
         switch source {
         case .local(let book):
-            ForEach(Array(book.chapters.enumerated()), id: \.element.id) { index, chapter in
+            ForEach(book.chapters) { chapter in
                 NavigationLink {
                     ChapterView(book: book, chapter: chapter)
                 } label: {
@@ -496,7 +540,7 @@ struct BookDetailView: View {
                                isFavorite: store.favorites.contains(chapter.id))
                 }
                 .buttonStyle(PressableStyle())
-                if index < book.chapters.count - 1 {
+                if chapter.id != book.chapters.last?.id {
                     Divider().overlay(DS.ColorToken.separator)
                 }
             }
@@ -515,7 +559,7 @@ struct BookDetailView: View {
                                title: "这一本还没有章节",
                                message: "换一本先读着。")
             } else {
-                ForEach(Array(chapters.enumerated()), id: \.element.id) { index, chapter in
+                ForEach(chapters) { chapter in
                     NavigationLink {
                         ChapterView(book: book, chapter: chapter)
                     } label: {
@@ -523,7 +567,7 @@ struct BookDetailView: View {
                                    isFavorite: store.favorites.contains(chapter.id))
                     }
                     .buttonStyle(PressableStyle())
-                    if index < chapters.count - 1 {
+                    if chapter.id != chapters.last?.id {
                         Divider().overlay(DS.ColorToken.separator)
                     }
                 }
@@ -558,7 +602,8 @@ struct BookDetailView: View {
         chaptersFailed = false
         defer { isLoadingChapters = false }
         do {
-            let metas = try await APIClient.shared.chapters(bookId: book.id)
+            let script = UserDefaults.standard.string(forKey: "reading.script") ?? "simp"
+            let metas = try await APIClient.shared.chapters(bookId: book.id, script: script)
             chapters = metas.sorted { $0.sort < $1.sort }
         } catch {
             if !Task.isCancelled { chaptersFailed = true }
@@ -566,7 +611,7 @@ struct BookDetailView: View {
     }
 }
 
-/// 阅读页（build 6 大修，参考 YouVersion）：
+/// 阅读页（build 7 精修，参考 YouVersion）：
 /// 字号/行距/背景（白·米黄·夜间）设置持久化，目录抽屉，上一章/下一章，
 /// 进度百分比，点按上下半屏翻页，选中文字高亮（UITextView 桥接），
 /// 笔记/感想，分享卡片图，书签。远程章节拉后端原文并同步高亮/笔记/书签；
@@ -631,6 +676,22 @@ enum ReadingTheme: String, CaseIterable {
         }
     }
 
+    var uiBackground: UIColor {
+        switch self {
+        case .white: return .white
+        case .sepia: return UIColor(red: 0.965, green: 0.929, blue: 0.847, alpha: 1)
+        case .night: return UIColor(red: 0.07, green: 0.07, blue: 0.08, alpha: 1)
+        }
+    }
+
+    var uiSecondaryText: UIColor {
+        switch self {
+        case .white: return UIColor(red: 0.45, green: 0.45, blue: 0.47, alpha: 1)
+        case .sepia: return UIColor(red: 0.48, green: 0.41, blue: 0.30, alpha: 1)
+        case .night: return UIColor(red: 0.56, green: 0.54, blue: 0.50, alpha: 1)
+        }
+    }
+
     /// UITextView 正文色（与 text 对应）。
     var uiText: UIColor {
         switch self {
@@ -688,6 +749,9 @@ private struct HighlightItem: Identifiable, Codable, Equatable {
     var chapterId: String
     var quote: String
     var color: String
+    /// 整章原文 UTF-16 偏移锚点（同句多处分别高亮/点按命中）；旧数据 nil 按 quote 定位。
+    var startOffset: Int? = nil
+    var endOffset: Int? = nil
 }
 
 private struct NoteItem: Identifiable, Codable, Equatable {
@@ -696,6 +760,8 @@ private struct NoteItem: Identifiable, Codable, Equatable {
     var bookId: String
     var chapterId: String
     var body: String
+    /// 锚定的选区引文（选中文字写笔记）；章级感想 nil。
+    var quote: String? = nil
 }
 
 private struct TocItem: Identifiable, Equatable {
@@ -744,6 +810,8 @@ struct ChapterView: View {
     @AppStorage("reading.fontSize") private var fontSize: Double = 19
     @AppStorage("reading.lineSpacing") private var lineSpacing: Double = 10
     @AppStorage("reading.theme") private var themeRaw: String = ReadingTheme.white.rawValue
+    /// 简/繁：simp 简体（默认，后端 OpenCC 转换）/ trad 繁体原文。
+    @AppStorage("reading.script") private var scriptRaw: String = "simp"
 
     @State private var original: String?
     @State private var plain: String?
@@ -762,12 +830,25 @@ struct ChapterView: View {
     @State private var bookmarkIds: [String: String] = [:]
 
     @State private var selectedQuote: String?
-    @State private var activeSelectionParagraph: Int?
+    /// 选区在整章原文中的 UTF-16 范围（高亮锚点）。
+    @State private var selectionRange: NSRange?
     @State private var selectedColor = "yellow"
     @State private var selectionClearToken = 0
-    @State private var selectionClearedAt: Date?
+    /// 点按命中的已有高亮（弹改色/笔记/删除操作条）。
+    @State private var activeHighlight: HighlightItem?
+    /// 顶/底工具栏显隐（点正文切换，YouVersion 式）。
+    @State private var chromeVisible = true
+    /// 写笔记时锚定的引文（选中文字/点高亮进来时带上）。
+    @State private var noteQuote: String?
+    @State private var showNotes = false
+    @State private var showHighlights = false
+    /// 进度条拖动 -> 正文滚动指令（token 递增触发）。
+    @State private var scrollCommand: (token: Int, fraction: Double) = (0, 0)
+    /// 高亮/笔记列表点条目 -> 正文定位指令。
+    @State private var jumpCommand: (token: Int, quote: String) = (0, "")
     /// 未登录时暂存的高亮/笔记/书签意图，登录成功后自动续上。
     @State private var pendingQuote: String?
+    @State private var pendingRange: NSRange?
     @State private var pendingColor = "yellow"
     @State private var pendingNoteSave = false
     @State private var pendingBookmark = false
@@ -781,12 +862,8 @@ struct ChapterView: View {
     @State private var toast: String?
     @State private var sharePayload: SharePayload?
 
-    @State private var scrollProxy: ScrollViewProxy?
-    @State private var viewportHeight: CGFloat = 0
     @State private var scrollFraction: Double = 0
     @State private var progressPercent = 0
-    /// 引用盒子放 @State 里跨 struct 重建持久化，改其属性不触发重渲染。
-    @State private var metricsBox = ReadingMetricsBox()
 
     private init(bookId: String, bookTitle: String,
                  chapterId: String, chapterTitle: String,
@@ -871,10 +948,6 @@ struct ChapterView: View {
         return resolvedChapterTitle
     }
 
-    private var paragraphs: [String] {
-        Self.splitParagraphs(originalText)
-    }
-
     private var firstSentence: String {
         let sentences = Self.splitSentences(
             originalText.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -883,40 +956,21 @@ struct ChapterView: View {
         return String(sentence.prefix(120))
     }
 
+    /// 选区是否正好压在一条已有高亮上（范围重叠或引文相同）。
     private var selectedExistingHighlight: HighlightItem? {
+        if let range = selectionRange {
+            if let hit = highlights.first(where: { item in
+                guard item.chapterId == resolvedChapterId,
+                      let r = resolvedRange(for: item) else { return false }
+                return NSIntersectionRange(r, range).length > 0
+            }) { return hit }
+        }
         guard let quote = selectedQuote?.trimmingCharacters(in: .whitespacesAndNewlines),
               !quote.isEmpty else { return nil }
         return highlights.first {
             $0.chapterId == resolvedChapterId
                 && $0.quote.trimmingCharacters(in: .whitespacesAndNewlines) == quote
         }
-    }
-
-    // MARK: 文本切分
-
-    /// 按换行分段；超长段再按句切成 ~240 字一块，
-    /// 保证翻页锚点密度，也让选中高亮落在单块内可回显。
-    static func splitParagraphs(_ text: String) -> [String] {
-        var result: [String] = []
-        for raw in text.components(separatedBy: "\n") {
-            let paragraph = raw.trimmingCharacters(in: .whitespaces)
-            if paragraph.isEmpty { continue }
-            if paragraph.count <= 420 {
-                result.append(paragraph)
-                continue
-            }
-            var chunk = ""
-            for sentence in splitSentences(paragraph) {
-                if !chunk.isEmpty, chunk.count + sentence.count > 240 {
-                    result.append(chunk)
-                    chunk = sentence
-                } else {
-                    chunk += sentence
-                }
-            }
-            if !chunk.isEmpty { result.append(chunk) }
-        }
-        return result
     }
 
     static func splitSentences(_ text: String) -> [String] {
@@ -934,13 +988,57 @@ struct ChapterView: View {
         return result
     }
 
-    /// 段落富文本：宋体字号/行距/主题色 + 已保存高亮背景色（按 quote 匹配全部出现处）。
-    private func attributedParagraph(_ text: String, isFirst: Bool) -> NSAttributedString {
+    /// 简繁互转（仅用于高亮引文跨简/繁显示时定位；正文转换在后端 OpenCC）。
+    static func convertScript(_ text: String, toSimplified: Bool) -> String {
+        let mutable = NSMutableString(string: text)
+        let transform = toSimplified ? "Hant-Hans" : "Hans-Hant"
+        CFStringTransform(mutable, nil, transform as CFString, false)
+        return mutable as String
+    }
+
+    /// 高亮在当前显示文本中的范围：优先偏移锚点（校验引文对得上，
+    /// 简繁切换时引文互转后再比），对不上退回引文搜索（跳过已被别条占用的出现处）。
+    private func resolvedRange(for item: HighlightItem,
+                               occupied: [NSRange] = []) -> NSRange? {
+        let nsText = originalText as NSString
+        if let start = item.startOffset, let end = item.endOffset,
+           start >= 0, end > start, end <= nsText.length {
+            let range = NSRange(location: start, length: end - start)
+            let slice = nsText.substring(with: range)
+            if slice == item.quote
+                || Self.convertScript(slice, toSimplified: true)
+                    == Self.convertScript(item.quote, toSimplified: true) {
+                return range
+            }
+        }
+        for candidate in [item.quote,
+                          Self.convertScript(item.quote, toSimplified: scriptRaw == "simp")] {
+            guard !candidate.isEmpty else { continue }
+            var search = NSRange(location: 0, length: nsText.length)
+            while search.length > 0 {
+                let found = nsText.range(of: candidate, options: [], range: search)
+                if found.location == NSNotFound { break }
+                if !occupied.contains(where: {
+                    NSIntersectionRange($0, found).length > 0
+                }) { return found }
+                let next = found.location + max(found.length, 1)
+                if next >= nsText.length { break }
+                search = NSRange(location: next, length: nsText.length - next)
+            }
+        }
+        return nil
+    }
+
+    /// 整章富文本（单个 UITextView 渲染，TextKit 按视口增量布局）：
+    /// 正文 + 高亮底色（按锚点精确涂一处）+ 笔记引文下划线 + 白话段。
+    /// 只在内容/字号/行距/主题/高亮变化时由 ChapterTextView 重建。
+    private func attributedChapter() -> NSAttributedString {
         let size = CGFloat(fontSize)
         let style = NSMutableParagraphStyle()
         style.lineSpacing = CGFloat(lineSpacing)
+        style.paragraphSpacing = size * 0.7
         style.alignment = .justified
-        style.firstLineHeadIndent = isFirst ? 0 : size * 2
+        style.firstLineHeadIndent = size * 2
         let baseFont = UIFont.systemFont(ofSize: size)
         let font: UIFont
         if let descriptor = baseFont.fontDescriptor.withDesign(.serif) {
@@ -948,28 +1046,46 @@ struct ChapterView: View {
         } else {
             font = baseFont
         }
-        let result = NSMutableAttributedString(string: text, attributes: [
+        let result = NSMutableAttributedString(string: originalText, attributes: [
             .font: font,
             .foregroundColor: theme.uiText,
             .paragraphStyle: style,
         ])
-        let nsText = text as NSString
-        // 高亮底色浅，夜间模式下高亮处文字改深色保证可读。
         let highlightTextColor = UIColor(red: 0.16, green: 0.13, blue: 0.08, alpha: 1)
-        for highlight in highlights where highlight.chapterId == resolvedChapterId {
-            guard !highlight.quote.isEmpty else { continue }
-            var searchRange = NSRange(location: 0, length: nsText.length)
-            while searchRange.length > 0 {
-                let found = nsText.range(of: highlight.quote, options: [], range: searchRange)
-                if found.location == NSNotFound { break }
-                result.addAttributes([
-                    .backgroundColor: HighlightPalette.uiColor(for: highlight.color),
-                    .foregroundColor: highlightTextColor,
-                ], range: found)
-                let next = found.location + max(found.length, 1)
-                if next >= nsText.length { break }
-                searchRange = NSRange(location: next, length: nsText.length - next)
+        var occupied: [NSRange] = []
+        for item in highlights where item.chapterId == resolvedChapterId {
+            guard let range = resolvedRange(for: item, occupied: occupied) else { continue }
+            occupied.append(range)
+            result.addAttributes([
+                .backgroundColor: HighlightPalette.uiColor(for: item.color),
+                .foregroundColor: highlightTextColor,
+            ], range: range)
+        }
+        // 有笔记的引文加下划线，点按可看笔记。
+        for note in notes where note.chapterId == resolvedChapterId {
+            guard let quote = note.quote, !quote.isEmpty else { continue }
+            let probe = HighlightItem(id: note.id, bookId: bookId,
+                                      chapterId: resolvedChapterId,
+                                      quote: quote, color: "yellow")
+            if let range = resolvedRange(for: probe) {
+                result.addAttribute(.underlineStyle,
+                                    value: NSUnderlineStyle.single.rawValue,
+                                    range: range)
             }
+        }
+        if let plain,
+           !plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let plainStyle = NSMutableParagraphStyle()
+            plainStyle.lineSpacing = CGFloat(lineSpacing) * 0.7
+            plainStyle.paragraphSpacing = size * 0.5
+            let plainFont = UIFont.systemFont(ofSize: max(size - 3, 13))
+            result.append(NSAttributedString(
+                string: "\n\n白话\n" + plain,
+                attributes: [
+                    .font: plainFont,
+                    .foregroundColor: theme.uiSecondaryText,
+                    .paragraphStyle: plainStyle,
+                ]))
         }
         return result
     }
@@ -977,58 +1093,34 @@ struct ChapterView: View {
     // MARK: 页面
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    header
-                        .id("readingTop")
-                    chapterContent
-                    actionRow
-                    notesSection
-                    highlightsSection
-                    chapterEndNav
-                    Color.clear
-                        .frame(height: 1)
-                        .id("readingEnd")
-                }
-                .padding(.horizontal, DS.Spacing.page)
-                .padding(.top, 10)
-                .padding(.bottom, 28)
-                .background(
-                    GeometryReader { geo in
-                        Color.clear.preference(
-                            key: ReadingMetricsKey.self,
-                            value: ReadingMetrics(
-                                contentFrame: geo.frame(in: .named("readingScroll")),
-                                paragraphFrames: [:]))
-                    }
-                )
+        VStack(alignment: .leading, spacing: 0) {
+            if chromeVisible {
+                header
+                    .padding(.horizontal, DS.Spacing.page)
+                    .padding(.top, 10)
+                    .padding(.bottom, 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
             }
-            .coordinateSpace(.named("readingScroll"))
-            .onPreferenceChange(ReadingMetricsKey.self) { metrics in
-                handleMetrics(metrics)
-            }
-            .background(
-                GeometryReader { geo in
-                    Color.clear
-                        .onAppear { viewportHeight = geo.size.height }
-                        .onChange(of: geo.size) { _, newSize in
-                            viewportHeight = newSize.height
-                        }
-                }
-            )
-            .onAppear { scrollProxy = proxy }
+            chapterContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(theme.background.ignoresSafeArea())
-        .overlay(alignment: .top) { progressBar }
+        .overlay(alignment: .top) { if chromeVisible { progressBar } }
         .overlay(alignment: .bottom) { selectionBar }
+        .overlay(alignment: .bottom) { highlightBar }
         .overlay(alignment: .bottom) { toastView }
         .animation(.spring(response: 0.35, dampingFraction: 0.85),
                    value: selectedQuote)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85),
+                   value: activeHighlight)
+        .animation(.easeInOut(duration: 0.22), value: chromeVisible)
         .animation(.easeInOut(duration: 0.2), value: toast)
-        .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if chromeVisible { bottomBar }
+        }
         .navigationTitle(resolvedChapterTitle)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(chromeVisible ? .visible : .hidden, for: .navigationBar)
         .toolbarBackground(theme.background, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbarColorScheme(theme.isNight ? .dark : .light, for: .navigationBar)
@@ -1036,7 +1128,8 @@ struct ChapterView: View {
         .sheet(isPresented: $showSettings) {
             ReadingSettingsView(fontSize: $fontSize,
                                 lineSpacing: $lineSpacing,
-                                themeRaw: $themeRaw)
+                                themeRaw: $themeRaw,
+                                scriptRaw: $scriptRaw)
         }
         .sheet(isPresented: $showToc) {
             ChapterTocView(bookTitle: bookTitle,
@@ -1055,9 +1148,12 @@ struct ChapterView: View {
         .sheet(isPresented: $showNoteEditor) {
             NoteEditorView(draft: $noteDraft,
                            chapterTitle: resolvedChapterTitle,
+                           quote: noteQuote,
                            theme: theme,
                            onSave: { saveNote() })
         }
+        .sheet(isPresented: $showNotes) { notesSheet }
+        .sheet(isPresented: $showHighlights) { highlightsSheet }
         .sheet(isPresented: $showLogin) {
             LoginView()
         }
@@ -1070,7 +1166,6 @@ struct ChapterView: View {
         )) {
             Button("去登录") {
                 loginPrompt = nil
-                // 等 alert 收起再弹 sheet，避免呈现冲突被吞。
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                     showLogin = true
                 }
@@ -1085,10 +1180,18 @@ struct ChapterView: View {
             if !Task.isCancelled { toast = nil }
         }
         .task { await loadInitial() }
+        .onChange(of: scriptRaw) { _, _ in
+            // 简/繁切换：远程章节按新 script 重拉正文与目录标题。
+            guard !isLocal, didInitialLoad else { return }
+            metas = []
+            Task { @MainActor in
+                await loadToc()
+                await loadChapterContent()
+            }
+        }
         .onChange(of: store.isLoggedIn) { _, loggedIn in
             if loggedIn {
                 Task { @MainActor in
-                    // 等登录 sheet 收起，再续暂存意图（可能要重开笔记编辑器）。
                     try? await Task.sleep(nanoseconds: 400_000_000)
                     await afterLogin()
                 }
@@ -1130,12 +1233,50 @@ struct ChapterView: View {
             .accessibilityLabel(isBookmarked ? "取消书签" : "加书签")
 
             Button {
-                showNoteEditor = true
+                showNotes = true
             } label: {
                 Image(systemName: "square.and.pencil")
             }
             .foregroundStyle(theme.text)
-            .accessibilityLabel("写感想")
+            .accessibilityLabel("感想与笔记")
+
+            Menu {
+                Button {
+                    speech.toggle(text: originalText)
+                } label: {
+                    Label(speech.speaking ? "停止朗读" : "听这一章",
+                          systemImage: speech.speaking ? "stop.fill" : "play.fill")
+                }
+                .disabled(originalText.isEmpty)
+                Button {
+                    Task { @MainActor in shareCard(sentence: firstSentence) }
+                } label: {
+                    Label("分享卡片", systemImage: "square.and.arrow.up")
+                }
+                .disabled(originalText.isEmpty)
+                Button {
+                    toggleFavorite()
+                } label: {
+                    Label(isFavorite ? "取消收藏" : "收藏本章",
+                          systemImage: isFavorite ? "heart.fill" : "heart")
+                }
+                .disabled(resolvedChapterId.isEmpty)
+                Button {
+                    showHighlights = true
+                } label: {
+                    Label("本章高亮", systemImage: "highlighter")
+                }
+                Button {
+                    scriptRaw = scriptRaw == "simp" ? "trad" : "simp"
+                } label: {
+                    Label(scriptRaw == "simp" ? "切到繁体原文" : "切到简体",
+                          systemImage: "character.book.closed")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .foregroundStyle(theme.text)
+            .accessibilityLabel("更多：朗读、分享、收藏、高亮、简繁切换")
         }
     }
 
@@ -1175,23 +1316,22 @@ struct ChapterView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
-        .simultaneousGesture(tapPageGesture)
-    }
-
-    /// 非正文区域（标题/白话）的点按翻页：按全局坐标分上下半屏。
-    private var tapPageGesture: some Gesture {
-        SpatialTapGesture(coordinateSpace: .global)
-            .onEnded { value in
-                pageByTap(down: value.location.y > UIScreen.main.bounds.height / 2)
+        .onTapGesture {
+            // 点章节标题开目录（YouVersion 式）。
+            showToc = true
+            if metas.isEmpty, !isLocal {
+                Task { @MainActor in await loadToc() }
             }
+        }
+        .accessibilityLabel("\(bookTitle)，\(resolvedChapterTitle)，点按打开目录")
+        .accessibilityAddTraits(.isButton)
     }
 
     @ViewBuilder
     private var chapterContent: some View {
         if isLoading && original == nil {
             LoadingView(message: "正在打开这一章…")
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 40)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if loadFailed && original == nil {
             EmptyStateView(icon: "wifi.exclamationmark",
                            title: "没打开这一章",
@@ -1200,113 +1340,60 @@ struct ChapterView: View {
                 Task { @MainActor in await retryLoad() }
             }
             .foregroundStyle(theme.text)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if original != nil {
-            VStack(alignment: .leading, spacing: 14) {
-                ForEach(Array(paragraphs.enumerated()), id: \.offset) { index, paragraph in
-                    SelectableTextView(
-                        paragraphIndex: index,
-                        attributedText: attributedParagraph(paragraph, isFirst: index == 0),
-                        tintColor: theme.isNight
-                            ? UIColor(red: 0.95, green: 0.75, blue: 0.35, alpha: 1)
-                            : UIColor(red: 0.80, green: 0.55, blue: 0.10, alpha: 1),
-                        clearToken: selectionClearToken,
-                        isActiveSelection: activeSelectionParagraph == index,
-                        onSelectionChange: { paragraphIndex, quote in
-                            handleSelection(paragraphIndex: paragraphIndex, quote: quote)
-                        },
-                        onHighlight: { quote in
-                            saveHighlight(quote: quote, color: selectedColor)
-                        },
-                        onShare: { quote in
-                            Task { @MainActor in shareCard(sentence: quote) }
-                        },
-                        onTapPage: { down in
-                            pageByTap(down: down)
-                        })
-                    .id("para-\(index)")
-                    .background(
-                        GeometryReader { geo in
-                            Color.clear.preference(
-                                key: ReadingMetricsKey.self,
-                                value: ReadingMetrics(
-                                    contentFrame: nil,
-                                    paragraphFrames: [
-                                        index: geo.frame(in: .named("readingScroll"))
-                                    ]))
-                        }
-                    )
-                }
-                if let plain,
-                   !plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Divider()
-                        .overlay(theme.separator)
-                        .padding(.vertical, 4)
-                    Text("白话")
-                        .font(DS.FontToken.caption)
-                        .foregroundStyle(theme.secondaryText)
-                    Text(plain)
-                        .font(.system(size: max(CGFloat(fontSize) - 3, 13)))
-                        .foregroundStyle(theme.secondaryText)
-                        .lineSpacing(CGFloat(lineSpacing) * 0.7)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .contentShape(Rectangle())
-                        .simultaneousGesture(tapPageGesture)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            // 单个可滚动 UITextView：TextKit 按视口增量布局，长章不卡；
+            // 跨段选区、点高亮命中、滚动进度都走原生。
+            ChapterTextView(
+                attributedText: attributedChapter(),
+                bodyLength: (originalText as NSString).length,
+                highlightRanges: chapterHighlightRanges,
+                tintColor: theme.isNight
+                    ? UIColor(red: 0.95, green: 0.75, blue: 0.35, alpha: 1)
+                    : UIColor(red: 0.80, green: 0.55, blue: 0.10, alpha: 1),
+                backgroundColor: theme.uiBackground,
+                clearToken: selectionClearToken,
+                scrollCommand: scrollCommand,
+                jumpCommand: jumpCommand,
+                onSelectionChange: { quote, range in
+                    handleSelection(quote: quote, range: range)
+                },
+                onTapHighlight: { item in
+                    activeHighlight = item
+                    clearSelection()
+                },
+                onTapBody: {
+                    if selectedQuote != nil {
+                        clearSelection()
+                    } else if activeHighlight != nil {
+                        activeHighlight = nil
+                    } else {
+                        chromeVisible.toggle()
+                    }
+                },
+                onScrollFraction: { fraction in
+                    handleScrollFraction(fraction)
+                })
+            .padding(.horizontal, DS.Spacing.page)
         }
     }
 
-    private var actionRow: some View {
-        HStack(spacing: 12) {
-            Button {
-                speech.toggle(text: originalText)
-            } label: {
-                Label(speech.speaking ? "停止" : "听这一章",
-                      systemImage: speech.speaking ? "stop.fill" : "play.fill")
-                    .font(.system(size: 14, weight: .semibold))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 44)
-                    .background(theme.text, in: Capsule())
-                    .foregroundStyle(theme.background)
-            }
-            .buttonStyle(PressableStyle())
-            .disabled(originalText.isEmpty)
-            .accessibilityLabel(speech.speaking ? "停止朗读" : "听这一章")
-
-            Button {
-                Task { @MainActor in shareCard(sentence: firstSentence) }
-            } label: {
-                Label("分享卡片", systemImage: "square.and.arrow.up")
-                    .font(.system(size: 14, weight: .semibold))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 44)
-                    .background(theme.surface, in: Capsule())
-                    .foregroundStyle(theme.text)
-                    .overlay(Capsule().stroke(theme.separator, lineWidth: 1))
-            }
-            .buttonStyle(PressableStyle())
-            .disabled(originalText.isEmpty)
-            .accessibilityLabel("把本章首句做成卡片分享")
-
-            Button {
-                toggleFavorite()
-            } label: {
-                Image(systemName: isFavorite ? "heart.fill" : "heart")
-                    .font(.system(size: 16))
-                    .frame(width: 44, height: 44)
-                    .background(theme.surface, in: Circle())
-                    .foregroundStyle(isFavorite ? DS.ColorToken.brandRed : theme.text)
-                    .overlay(Circle().stroke(theme.separator, lineWidth: 1))
-            }
-            .buttonStyle(PressableStyle())
-            .disabled(resolvedChapterId.isEmpty)
-            .accessibilityLabel(isFavorite ? "取消收藏" : "收藏本章")
+    /// 本章高亮的显示范围（与 attributedChapter 同一套定位，供点按命中）。
+    private var chapterHighlightRanges: [(item: HighlightItem, range: NSRange)] {
+        var occupied: [NSRange] = []
+        var result: [(HighlightItem, NSRange)] = []
+        for item in highlights where item.chapterId == resolvedChapterId {
+            guard let range = resolvedRange(for: item, occupied: occupied) else { continue }
+            occupied.append(range)
+            result.append((item, range))
         }
+        return result
     }
 
-    private var notesSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+    // MARK: 感想 / 高亮抽屉（条目点按跳回原文位置）
+
+    private var notesSheet: some View {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
                 Text("我的感想")
                     .font(DS.FontToken.title)
@@ -1318,187 +1405,208 @@ struct ChapterView: View {
                 }
                 Spacer()
                 Button {
-                    showNoteEditor = true
+                    noteQuote = nil
+                    showNotes = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        showNoteEditor = true
+                    }
                 } label: {
                     Label("写感想", systemImage: "square.and.pencil")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(theme.text)
                 }
                 .buttonStyle(PressableStyle())
-                .accessibilityLabel("写感想")
             }
+            .padding(.horizontal, 20)
+            .padding(.top, 18)
+            .padding(.bottom, 10)
+
             if notes.isEmpty {
                 Text(notesEmptyText)
                     .font(DS.FontToken.sub)
                     .foregroundStyle(theme.secondaryText)
+                    .padding(.horizontal, 20)
+                Spacer()
             } else {
-                ForEach(notes) { note in
-                    HStack(alignment: .top, spacing: 10) {
-                        Text(note.body)
-                            .font(DS.FontToken.body)
-                            .foregroundStyle(theme.text)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
-                        Button {
-                            deleteNote(note)
-                        } label: {
-                            Image(systemName: "trash")
-                                .font(.system(size: 13))
-                                .foregroundStyle(theme.secondaryText)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(notes) { note in
+                            HStack(alignment: .top, spacing: 10) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    if let quote = note.quote, !quote.isEmpty {
+                                        Text(quote)
+                                            .font(.system(size: 13, design: .serif))
+                                            .foregroundStyle(theme.secondaryText)
+                                            .lineLimit(2)
+                                    }
+                                    Text(note.body)
+                                        .font(DS.FontToken.body)
+                                        .foregroundStyle(theme.text)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer(minLength: 0)
+                                Button {
+                                    deleteNote(note)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(theme.secondaryText)
+                                }
+                                .buttonStyle(PressableStyle())
+                                .accessibilityLabel("删除这条感想")
+                            }
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(theme.surface,
+                                        in: RoundedRectangle(cornerRadius: DS.Radius.small,
+                                                             style: .continuous))
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                if let quote = note.quote, !quote.isEmpty {
+                                    showNotes = false
+                                    jumpCommand = (jumpCommand.token + 1, quote)
+                                }
+                            }
                         }
-                        .buttonStyle(PressableStyle())
-                        .accessibilityLabel("删除这条感想")
                     }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(theme.surface,
-                                in: RoundedRectangle(cornerRadius: DS.Radius.small,
-                                                     style: .continuous))
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 24)
                 }
             }
         }
+        .background(theme.background.ignoresSafeArea())
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 
     private var notesEmptyText: String {
-        if isLocal { return "离线样本的感想存在本机。写一句，留给明天的自己。" }
-        if !store.isLoggedIn { return "登录后感想跟着账号走。写一句，留给明天的自己。" }
-        return "写一句，留给明天的自己。"
+        if isLocal { return "离线样本的感想存在本机。选中一句写感想，或点右上角写一句。" }
+        if !store.isLoggedIn { return "登录后感想跟着账号走。选中一句写感想，或点右上角写一句。" }
+        return "选中一句写感想，或点右上角写一句，留给明天的自己。"
     }
 
-    @ViewBuilder
-    private var highlightsSection: some View {
+    private var highlightsSheet: some View {
         let chapterHighlights = highlights.filter { $0.chapterId == resolvedChapterId }
-        if !chapterHighlights.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline) {
                 Text("本章高亮")
                     .font(DS.FontToken.title)
                     .foregroundStyle(theme.text)
-                ForEach(chapterHighlights) { highlight in
-                    HStack(alignment: .top, spacing: 10) {
-                        Circle()
-                            .fill(HighlightPalette.color(for: highlight.color))
-                            .frame(width: 12, height: 12)
-                            .overlay(Circle().stroke(theme.separator, lineWidth: 1))
-                            .padding(.top, 3)
-                        Text(highlight.quote)
-                            .font(.system(size: 14, design: .serif))
-                            .foregroundStyle(theme.text)
-                            .lineLimit(3)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
-                        Button {
-                            deleteHighlight(highlight)
-                        } label: {
-                            Image(systemName: "trash")
-                                .font(.system(size: 13))
-                                .foregroundStyle(theme.secondaryText)
-                        }
-                        .buttonStyle(PressableStyle())
-                        .accessibilityLabel("删除这条高亮")
-                    }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(theme.surface,
-                                in: RoundedRectangle(cornerRadius: DS.Radius.small,
-                                                     style: .continuous))
+                if !chapterHighlights.isEmpty {
+                    Text("\(chapterHighlights.count) 条")
+                        .font(DS.FontToken.caption)
+                        .foregroundStyle(theme.secondaryText)
                 }
+                Spacer()
             }
-        }
-    }
+            .padding(.horizontal, 20)
+            .padding(.top, 18)
+            .padding(.bottom, 10)
 
-    private var chapterEndNav: some View {
-        HStack(spacing: 12) {
-            if let previousItem {
-                Button {
-                    switchChapter(to: previousItem)
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "chevron.left")
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("上一章")
-                                .font(DS.FontToken.caption)
-                                .foregroundStyle(theme.secondaryText)
-                            Text(previousItem.title)
-                                .font(.system(size: 14, weight: .semibold))
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .foregroundStyle(theme.text)
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(theme.surface,
-                                in: RoundedRectangle(cornerRadius: DS.Radius.card,
-                                                     style: .continuous))
-                }
-                .buttonStyle(PressableStyle())
-                .accessibilityLabel("上一章，\(previousItem.title)")
-            }
-            if let nextItem {
-                Button {
-                    switchChapter(to: nextItem)
-                } label: {
-                    HStack(spacing: 6) {
-                        Spacer(minLength: 0)
-                        VStack(alignment: .trailing, spacing: 2) {
-                            Text("下一章")
-                                .font(DS.FontToken.caption)
-                                .foregroundStyle(theme.secondaryText)
-                            Text(nextItem.title)
-                                .font(.system(size: 14, weight: .semibold))
-                                .lineLimit(1)
-                        }
-                        Image(systemName: "chevron.right")
-                    }
-                    .foregroundStyle(theme.text)
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .background(theme.surface,
-                                in: RoundedRectangle(cornerRadius: DS.Radius.card,
-                                                     style: .continuous))
-                }
-                .buttonStyle(PressableStyle())
-                .accessibilityLabel("下一章，\(nextItem.title)")
-            }
-            if previousItem == nil && nextItem == nil && !tocItems.isEmpty {
-                Text("只有这一章")
+            if chapterHighlights.isEmpty {
+                Text("长按选中一句，点颜色就高亮上了。")
                     .font(DS.FontToken.sub)
                     .foregroundStyle(theme.secondaryText)
-                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 20)
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(chapterHighlights) { highlight in
+                            HStack(alignment: .top, spacing: 10) {
+                                Circle()
+                                    .fill(HighlightPalette.color(for: highlight.color))
+                                    .frame(width: 12, height: 12)
+                                    .overlay(Circle().stroke(theme.separator, lineWidth: 1))
+                                    .padding(.top, 3)
+                                Text(highlight.quote)
+                                    .font(.system(size: 14, design: .serif))
+                                    .foregroundStyle(theme.text)
+                                    .lineLimit(3)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 0)
+                                Button {
+                                    deleteHighlight(highlight)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(theme.secondaryText)
+                                }
+                                .buttonStyle(PressableStyle())
+                                .accessibilityLabel("删除这条高亮")
+                            }
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(theme.surface,
+                                        in: RoundedRectangle(cornerRadius: DS.Radius.small,
+                                                             style: .continuous))
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                showHighlights = false
+                                jumpCommand = (jumpCommand.token + 1, highlight.quote)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 24)
+                }
             }
         }
+        .background(theme.background.ignoresSafeArea())
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 
     private var bottomBar: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 2) {
             Divider().overlay(theme.separator)
+            // 章内进度可拖（YouVersion 式 scrub）：拖动即滚正文。
+            HStack(spacing: 10) {
+                Text(chapterProgressText)
+                    .font(DS.FontToken.caption)
+                    .foregroundStyle(theme.secondaryText)
+                    .lineLimit(1)
+                Slider(
+                    value: Binding(
+                        get: { scrollFraction },
+                        set: { newValue in
+                            scrollFraction = newValue
+                            scrollCommand = (scrollCommand.token + 1, newValue)
+                        }),
+                    in: 0...1)
+                .tint(DS.ColorToken.brandRed)
+                .accessibilityLabel("本章进度，可拖动")
+                Text("\(Int((scrollFraction * 100).rounded()))%")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(theme.text)
+                    .frame(width: 40, alignment: .trailing)
+            }
+            .padding(.horizontal, DS.Spacing.page)
             HStack {
                 Button {
                     if let previousItem { switchChapter(to: previousItem) }
                 } label: {
-                    Label("上一章", systemImage: "chevron.left")
+                    Label(previousItem?.title ?? "上一章", systemImage: "chevron.left")
                         .font(.system(size: 14, weight: .semibold))
+                        .lineLimit(1)
                 }
                 .disabled(previousItem == nil)
                 .opacity(previousItem == nil ? 0.35 : 1)
                 .accessibilityLabel("上一章")
 
                 Spacer()
-                VStack(spacing: 1) {
-                    Text("\(progressPercent)%")
-                        .font(.system(size: 14, weight: .bold))
-                    Text(chapterProgressText)
-                        .font(DS.FontToken.caption)
-                        .foregroundStyle(theme.secondaryText)
-                }
-                .accessibilityLabel("已读 \(progressPercent)%，\(chapterProgressText)")
+                Text("全书 \(progressPercent)%")
+                    .font(DS.FontToken.caption)
+                    .foregroundStyle(theme.secondaryText)
+                    .accessibilityLabel("全书已读 \(progressPercent)%")
                 Spacer()
 
                 Button {
                     if let nextItem { switchChapter(to: nextItem) }
                 } label: {
                     HStack(spacing: 4) {
-                        Text("下一章")
+                        Text(nextItem?.title ?? "下一章")
+                            .lineLimit(1)
                         Image(systemName: "chevron.right")
                     }
                     .font(.system(size: 14, weight: .semibold))
@@ -1509,102 +1617,141 @@ struct ChapterView: View {
             }
             .foregroundStyle(theme.text)
             .padding(.horizontal, DS.Spacing.page)
-            .padding(.vertical, 10)
-            .background(theme.background)
+            .padding(.bottom, 10)
         }
+        .background(theme.background)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
+    /// 选中文字操作条：点颜色立即高亮（已有高亮则改色），另有笔记/复制/分享。
     @ViewBuilder
     private var selectionBar: some View {
         if let quote = selectedQuote {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(quote.trimmingCharacters(in: .whitespacesAndNewlines))
-                    .font(.system(size: 13, design: .serif))
-                    .foregroundStyle(theme.secondaryText)
-                    .lineLimit(2)
-                HStack(spacing: 12) {
-                    ForEach(HighlightPalette.options) { option in
-                        Button {
-                            selectedColor = option.name
-                        } label: {
-                            Circle()
-                                .fill(option.color)
-                                .frame(width: 26, height: 26)
-                                .overlay(
-                                    Circle().stroke(
-                                        selectedColor == option.name
-                                            ? theme.text : theme.separator,
-                                        lineWidth: selectedColor == option.name ? 2 : 1))
-                        }
-                        .buttonStyle(PressableStyle())
-                        .accessibilityLabel("高亮颜色")
-                        .accessibilityAddTraits(
-                            selectedColor == option.name ? [.isSelected] : [])
-                    }
-                    Spacer(minLength: 0)
+            actionBar(
+                quote: quote,
+                currentColor: selectedExistingHighlight?.color,
+                onColor: { color in
+                    selectedColor = color
                     if let existing = selectedExistingHighlight {
-                        Button {
-                            deleteHighlight(existing)
-                            clearSelection()
-                        } label: {
-                            Label("取消高亮", systemImage: "highlighter")
-                                .font(.system(size: 14, weight: .semibold))
-                                .padding(.horizontal, 14)
-                                .frame(height: 38)
-                                .background(theme.surface, in: Capsule())
-                                .foregroundStyle(theme.text)
-                                .overlay(Capsule().stroke(theme.separator, lineWidth: 1))
-                        }
-                        .buttonStyle(PressableStyle())
+                        recolorHighlight(existing, color: color)
                     } else {
-                        Button {
-                            saveHighlight(quote: quote, color: selectedColor)
-                        } label: {
-                            Label("高亮", systemImage: "highlighter")
-                                .font(.system(size: 14, weight: .semibold))
-                                .padding(.horizontal, 16)
-                                .frame(height: 38)
-                                .background(theme.text, in: Capsule())
-                                .foregroundStyle(theme.background)
-                        }
-                        .buttonStyle(PressableStyle())
+                        saveHighlight(quote: quote, color: color, range: selectionRange)
                     }
-                    Button {
-                        Task { @MainActor in shareCard(sentence: quote) }
-                    } label: {
-                        Image(systemName: "square.and.arrow.up")
-                            .font(.system(size: 15, weight: .semibold))
-                            .frame(width: 38, height: 38)
-                            .background(theme.surface, in: Circle())
-                            .foregroundStyle(theme.text)
-                            .overlay(Circle().stroke(theme.separator, lineWidth: 1))
-                    }
-                    .buttonStyle(PressableStyle())
-                    .accessibilityLabel("把选中句子做成卡片分享")
-                    Button {
-                        clearSelection()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 13, weight: .semibold))
-                            .frame(width: 38, height: 38)
-                            .foregroundStyle(theme.secondaryText)
-                    }
-                    .buttonStyle(PressableStyle())
-                    .accessibilityLabel("取消选中")
-                }
-            }
-            .padding(14)
-            .background(theme.surface,
-                        in: RoundedRectangle(cornerRadius: DS.Radius.card,
-                                             style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
-                    .stroke(theme.separator, lineWidth: 1))
-            .shadow(color: .black.opacity(0.12), radius: 16, y: 4)
-            .padding(.horizontal, 16)
-            .padding(.bottom, 12)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+                },
+                onNote: {
+                    noteQuote = quote.trimmingCharacters(in: .whitespacesAndNewlines)
+                    clearSelection()
+                    showNoteEditor = true
+                },
+                onDelete: selectedExistingHighlight.map { existing in
+                    { deleteHighlight(existing); clearSelection() }
+                },
+                onClose: { clearSelection() })
         }
+    }
+
+    /// 点已有高亮操作条：改色/笔记/复制/分享/删除。
+    @ViewBuilder
+    private var highlightBar: some View {
+        if let item = activeHighlight, selectedQuote == nil {
+            // 列表里可能已被删/改色，以最新数据为准。
+            let current = highlights.first { $0.id == item.id } ?? item
+            actionBar(
+                quote: current.quote,
+                currentColor: current.color,
+                onColor: { color in recolorHighlight(current, color: color) },
+                onNote: {
+                    noteQuote = current.quote
+                    activeHighlight = nil
+                    showNoteEditor = true
+                },
+                onDelete: {
+                    deleteHighlight(current)
+                    activeHighlight = nil
+                },
+                onClose: { activeHighlight = nil })
+        }
+    }
+
+    private func actionBar(quote: String,
+                           currentColor: String?,
+                           onColor: @escaping (String) -> Void,
+                           onNote: @escaping () -> Void,
+                           onDelete: (() -> Void)?,
+                           onClose: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(quote.trimmingCharacters(in: .whitespacesAndNewlines))
+                .font(.system(size: 13, design: .serif))
+                .foregroundStyle(theme.secondaryText)
+                .lineLimit(2)
+            HStack(spacing: 10) {
+                ForEach(HighlightPalette.options) { option in
+                    Button {
+                        onColor(option.name)
+                    } label: {
+                        Circle()
+                            .fill(option.color)
+                            .frame(width: 28, height: 28)
+                            .overlay(
+                                Circle().stroke(
+                                    currentColor == option.name
+                                        ? theme.text : theme.separator,
+                                    lineWidth: currentColor == option.name ? 2 : 1))
+                            .overlay {
+                                if currentColor == option.name {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundStyle(
+                                            Color(red: 0.16, green: 0.13, blue: 0.08))
+                                }
+                            }
+                    }
+                    .buttonStyle(PressableStyle())
+                    .accessibilityLabel("高亮为\(option.name)色")
+                    .accessibilityAddTraits(
+                        currentColor == option.name ? [.isSelected] : [])
+                }
+                Spacer(minLength: 0)
+                barIconButton("square.and.pencil", label: "写笔记", action: onNote)
+                barIconButton("doc.on.doc", label: "复制选中文字") {
+                    UIPasteboard.general.string =
+                        quote.trimmingCharacters(in: .whitespacesAndNewlines)
+                    toast = "已复制"
+                }
+                barIconButton("square.and.arrow.up", label: "把选中句子做成卡片分享") {
+                    Task { @MainActor in shareCard(sentence: quote) }
+                }
+                if let onDelete {
+                    barIconButton("trash", label: "取消高亮", action: onDelete)
+                }
+                barIconButton("xmark", label: "关闭", action: onClose)
+            }
+        }
+        .padding(14)
+        .background(theme.surface,
+                    in: RoundedRectangle(cornerRadius: DS.Radius.card,
+                                         style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous)
+                .stroke(theme.separator, lineWidth: 1))
+        .shadow(color: .black.opacity(0.12), radius: 16, y: 4)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    private func barIconButton(_ icon: String, label: String,
+                               action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: 38, height: 38)
+                .background(theme.background, in: Circle())
+                .foregroundStyle(theme.text)
+                .overlay(Circle().stroke(theme.separator, lineWidth: 1))
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityLabel(label)
     }
 
     @ViewBuilder
@@ -1668,7 +1815,7 @@ struct ChapterView: View {
     @MainActor
     private func loadToc() async {
         guard !isLocal, metas.isEmpty else { return }
-        if let fetched = try? await APIClient.shared.chapters(bookId: bookId) {
+        if let fetched = try? await APIClient.shared.chapters(bookId: bookId, script: scriptRaw) {
             metas = fetched.sorted { $0.sort < $1.sort }
             updateProgressPercent()
         }
@@ -1689,7 +1836,8 @@ struct ChapterView: View {
         }
         do {
             let detail = try await APIClient.shared.chapter(bookId: bookId,
-                                                             chapterId: chapterId)
+                                                             chapterId: chapterId,
+                                                             script: scriptRaw)
             guard resolvedChapterId == chapterId else { return }
             original = detail.original
             plain = detail.plain
@@ -1711,9 +1859,9 @@ struct ChapterView: View {
         resolvedChapterTitle = item.title
         highlights = []
         notes = []
-        metricsBox.paragraphFrames = [:]
-        metricsBox.contentFrame = .zero
+        activeHighlight = nil
         scrollFraction = 0
+        scrollCommand = (scrollCommand.token + 1, 0)
         updateProgressPercent()
         recordRead()
         if isLocal {
@@ -1727,12 +1875,6 @@ struct ChapterView: View {
             plain = nil
             loadFailed = false
             Task { @MainActor in await loadChapterContent() }
-        }
-        // 内容替换后滚回章首（等一帧让新内容布局）。
-        DispatchQueue.main.async {
-            withAnimation(.easeInOut(duration: 0.3)) {
-                scrollProxy?.scrollTo("readingTop", anchor: .top)
-            }
         }
     }
 
@@ -1773,15 +1915,19 @@ struct ChapterView: View {
             // 后端若忽略查询参数返回全部，这里再按书/章过滤一遍；同句去重。
             var seen = Set<String>()
             highlights = remoteHighlights.compactMap { item in
+                let dedupeKey = item.id.isEmpty
+                    ? "\(item.quote)|\(item.startOffset ?? -1)" : item.id
                 guard !item.quote.isEmpty,
                       item.bookId.isEmpty || item.bookId == bookId,
                       item.chapterId.isEmpty || item.chapterId == chapterId,
-                      seen.insert(item.quote).inserted
+                      seen.insert(dedupeKey).inserted
                 else { return nil }
                 return HighlightItem(id: item.id.isEmpty ? UUID().uuidString : item.id,
                                      backendId: item.id, bookId: bookId,
                                      chapterId: chapterId,
-                                     quote: item.quote, color: item.color)
+                                     quote: item.quote, color: item.color,
+                                     startOffset: item.startOffset,
+                                     endOffset: item.endOffset)
             }
         }
         if let remoteNotes {
@@ -1794,7 +1940,8 @@ struct ChapterView: View {
                 if !item.id.isEmpty, !seen.insert(item.id).inserted { return nil }
                 return NoteItem(id: item.id.isEmpty ? UUID().uuidString : item.id,
                                 backendId: item.id, bookId: bookId,
-                                chapterId: chapterId, body: item.body)
+                                chapterId: chapterId, body: item.body,
+                                quote: item.quote)
             }
         }
         if let remoteBookmarks {
@@ -1847,7 +1994,9 @@ struct ChapterView: View {
         await loadUserData()
         if let quote = pendingQuote {
             pendingQuote = nil
-            saveHighlight(quote: quote, color: pendingColor)
+            let range = pendingRange
+            pendingRange = nil
+            saveHighlight(quote: quote, color: pendingColor, range: range)
         }
         if pendingBookmark {
             pendingBookmark = false
@@ -1876,40 +2025,40 @@ struct ChapterView: View {
 
     // MARK: 选中与高亮
 
-    private func handleSelection(paragraphIndex: Int, quote: String?) {
+    private func handleSelection(quote: String?, range: NSRange?) {
         if let quote,
            !quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            activeSelectionParagraph = paragraphIndex
             selectedQuote = quote
-        } else if activeSelectionParagraph == paragraphIndex {
-            if selectedQuote != nil { selectionClearedAt = Date() }
+            selectionRange = range
+            activeHighlight = nil
+            chromeVisible = true
+        } else {
             selectedQuote = nil
-            activeSelectionParagraph = nil
+            selectionRange = nil
         }
     }
 
     private func clearSelection() {
-        if selectedQuote != nil { selectionClearedAt = Date() }
         selectedQuote = nil
-        activeSelectionParagraph = nil
+        selectionRange = nil
         selectionClearToken += 1
     }
 
-    private func saveHighlight(quote: String, color: String) {
+    private func saveHighlight(quote: String, color: String, range: NSRange? = nil) {
         let trimmed = quote.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !resolvedChapterId.isEmpty else { return }
-        if highlights.contains(where: {
-            $0.chapterId == resolvedChapterId
-                && $0.quote.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
-        }) {
-            toast = "这句已经高亮过了"
+        if let existing = selectedExistingHighlight {
+            // 同一处已有高亮：直接改色，不再挡回。
+            recolorHighlight(existing, color: color)
             clearSelection()
             return
         }
         if isLocal {
             highlights.append(HighlightItem(id: UUID().uuidString, bookId: bookId,
                                            chapterId: resolvedChapterId,
-                                           quote: trimmed, color: color))
+                                           quote: trimmed, color: color,
+                                           startOffset: range?.location,
+                                           endOffset: range.map { $0.location + $0.length }))
             persistLocalHighlights()
             toast = "已高亮"
             clearSelection()
@@ -1918,6 +2067,7 @@ struct ChapterView: View {
         guard store.isLoggedIn else {
             // 暂存选句，登录成功后自动保存（见 afterLogin）。
             pendingQuote = trimmed
+            pendingRange = range
             pendingColor = color
             clearSelection()
             requireLogin("登录后高亮跟着账号走，换手机也不丢。")
@@ -1927,13 +2077,17 @@ struct ChapterView: View {
         let tempId = UUID().uuidString
         highlights.append(HighlightItem(id: tempId, bookId: bookId,
                                        chapterId: chapterId,
-                                       quote: trimmed, color: color))
+                                       quote: trimmed, color: color,
+                                       startOffset: range?.location,
+                                       endOffset: range.map { $0.location + $0.length }))
         clearSelection()
         Task { @MainActor in
             do {
                 let created = try await APIClient.shared.addHighlight(
                     bookId: bookId, chapterId: chapterId,
-                    quote: trimmed, color: color)
+                    quote: trimmed, color: color,
+                    startOffset: range?.location,
+                    endOffset: range.map { $0.location + $0.length })
                 // 后端只回 ok 时 backendId 留空，删除时靠 quote 标识。
                 if let index = highlights.firstIndex(where: { $0.id == tempId }) {
                     highlights[index].backendId = created?.id ?? ""
@@ -1942,6 +2096,39 @@ struct ChapterView: View {
             } catch {
                 highlights.removeAll { $0.id == tempId }
                 handleAPIError(error, fallback: "高亮没存上，再试一次。")
+            }
+        }
+    }
+
+    /// 已有高亮改色：本地乐观更新，远程 PATCH 同步，失败回滚。
+    private func recolorHighlight(_ highlight: HighlightItem, color: String) {
+        guard highlight.color != color else { return }
+        let oldColor = highlight.color
+        if let index = highlights.firstIndex(where: { $0.id == highlight.id }) {
+            highlights[index].color = color
+        }
+        if activeHighlight?.id == highlight.id {
+            activeHighlight?.color = color
+        }
+        if isLocal {
+            persistLocalHighlights()
+            toast = "已换颜色"
+            return
+        }
+        guard store.isLoggedIn, !highlight.backendId.isEmpty else {
+            toast = "已换颜色"
+            return
+        }
+        Task { @MainActor in
+            do {
+                try await APIClient.shared.recolorHighlight(
+                    id: highlight.backendId, color: color)
+                toast = "已换颜色"
+            } catch {
+                if let index = highlights.firstIndex(where: { $0.id == highlight.id }) {
+                    highlights[index].color = oldColor
+                }
+                handleAPIError(error, fallback: "颜色没换上，再试一次。")
             }
         }
     }
@@ -1959,7 +2146,9 @@ struct ChapterView: View {
                     APIClient.Highlight(id: highlight.backendId, bookId: bookId,
                                         chapterId: highlight.chapterId,
                                         quote: highlight.quote,
-                                        color: highlight.color))
+                                        color: highlight.color,
+                                        startOffset: highlight.startOffset,
+                                        endOffset: highlight.endOffset))
                 toast = "已取消高亮"
             } catch {
                 if !highlights.contains(highlight) { highlights.append(highlight) }
@@ -1975,9 +2164,11 @@ struct ChapterView: View {
         guard !body.isEmpty, !resolvedChapterId.isEmpty else { return }
         if isLocal {
             notes.append(NoteItem(id: UUID().uuidString, bookId: bookId,
-                                  chapterId: resolvedChapterId, body: body))
+                                  chapterId: resolvedChapterId, body: body,
+                                  quote: noteQuote))
             persistLocalNotes()
             noteDraft = ""
+            noteQuote = nil
             showNoteEditor = false
             toast = "感想已记下"
             return
@@ -1993,14 +2184,18 @@ struct ChapterView: View {
         }
         let chapterId = resolvedChapterId
         let tempId = UUID().uuidString
+        let anchoredQuote = noteQuote
         notes.append(NoteItem(id: tempId, bookId: bookId,
-                              chapterId: chapterId, body: body))
+                              chapterId: chapterId, body: body,
+                              quote: anchoredQuote))
         noteDraft = ""
+        noteQuote = nil
         showNoteEditor = false
         Task { @MainActor in
             do {
                 let created = try await APIClient.shared.addNote(
-                    bookId: bookId, chapterId: chapterId, body: body)
+                    bookId: bookId, chapterId: chapterId, body: body,
+                    quote: anchoredQuote)
                 if let index = notes.firstIndex(where: { $0.id == tempId }) {
                     notes[index].backendId = created?.id ?? ""
                 }
@@ -2102,86 +2297,30 @@ struct ChapterView: View {
         }
     }
 
-    // MARK: 翻页与进度
+    // MARK: 滚动进度
 
-    private func handleMetrics(_ metrics: ReadingMetrics) {
-        metricsBox.paragraphFrames = metrics.paragraphFrames
-        if let frame = metrics.contentFrame {
-            metricsBox.contentFrame = frame
-        }
-        guard viewportHeight > 0, metricsBox.contentFrame.height > 0 else { return }
-        let maxOffset = metricsBox.contentFrame.height - viewportHeight
-        let fraction: Double
-        if maxOffset <= 0 {
-            fraction = 1
-        } else {
-            fraction = min(max(Double(-metricsBox.contentFrame.minY / maxOffset), 0), 1)
-        }
-        // 只在百分比变化时写 @State，避免滚动时整页逐帧重渲染。
+    /// UITextView 滚动回调：只在百分比变化时写 @State，避免逐帧重渲染。
+    private func handleScrollFraction(_ fraction: Double) {
+        let clamped = min(max(fraction, 0), 1)
         let count = tocItems.count
         let overall: Double
         if count > 0, let index = currentIndex {
-            overall = min(max((Double(index) + fraction) / Double(count), 0), 1)
+            overall = min(max((Double(index) + clamped) / Double(count), 0), 1)
         } else {
-            overall = fraction
+            overall = clamped
         }
         let percent = Int((overall * 100).rounded())
         if percent != progressPercent {
             progressPercent = percent
-            scrollFraction = fraction
+        }
+        // 底部进度条跟随：按 1% 步进更新，避免拖拽时与回调打架。
+        if abs(clamped - scrollFraction) >= 0.01 {
+            scrollFraction = clamped
         }
     }
 
     private func updateProgressPercent() {
         progressPercent = Int((overallProgress * 100).rounded())
-    }
-
-    /// 点按翻页：下半屏滚一屏、上半屏回滚一屏。
-    /// 有选区时点按只取消选区；选区刚取消的 0.35 秒内不翻页（防误触）。
-    private func pageByTap(down: Bool) {
-        if selectedQuote != nil {
-            clearSelection()
-            return
-        }
-        if let clearedAt = selectionClearedAt,
-           Date().timeIntervalSince(clearedAt) < 0.35 {
-            return
-        }
-        scrollPage(down: down)
-    }
-
-    private func scrollPage(down: Bool) {
-        guard let proxy = scrollProxy, viewportHeight > 0 else { return }
-        let frames = metricsBox.paragraphFrames
-        let targetId: String
-        let anchor: UnitPoint
-        if down {
-            // 第一个落在屏下约 0.82 屏处的段落，滚到屏顶即翻一屏。
-            let threshold = viewportHeight * 0.82
-            if let candidate = frames
-                .filter({ $0.value.minY > threshold })
-                .min(by: { $0.value.minY < $1.value.minY }) {
-                targetId = "para-\(candidate.key)"
-                anchor = .top
-            } else {
-                targetId = "readingEnd"
-                anchor = .bottom
-            }
-        } else {
-            let threshold = -viewportHeight * 0.82
-            if let candidate = frames
-                .filter({ $0.value.minY <= threshold })
-                .max(by: { $0.value.minY < $1.value.minY }) {
-                targetId = "para-\(candidate.key)"
-                anchor = .top
-            } else {
-                targetId = "readingTop"
-                anchor = .top
-            }
-        }
-        withAnimation(.easeInOut(duration: 0.35)) {
-            proxy.scrollTo(targetId, anchor: anchor)
-        }
     }
 
     // MARK: 分享卡片
@@ -2289,6 +2428,7 @@ private struct ReadingSettingsView: View {
     @Binding var fontSize: Double
     @Binding var lineSpacing: Double
     @Binding var themeRaw: String
+    @Binding var scriptRaw: String
     @Environment(\.dismiss) private var dismiss
 
     private var theme: ReadingTheme { ReadingTheme(rawValue: themeRaw) ?? .white }
@@ -2305,15 +2445,36 @@ private struct ReadingSettingsView: View {
             HStack {
                 Text("阅读设置")
                     .font(DS.FontToken.title)
+                    .foregroundStyle(theme.text)
                 Spacer()
                 Button("完成") { dismiss() }
                     .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(theme.text)
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text("简繁")
+                    .font(DS.FontToken.sub)
+                    .foregroundStyle(theme.secondaryText)
+                HStack(spacing: 10) {
+                    presetButton(label: "简体", selected: scriptRaw != "trad") {
+                        scriptRaw = "simp"
+                    }
+                    presetButton(label: "繁体原文", selected: scriptRaw == "trad") {
+                        scriptRaw = "trad"
+                    }
+                }
+                Text(scriptRaw == "trad"
+                     ? "正在看古籍原文的繁体字。"
+                     : "书库原文多为繁体，已转成简体给你看；要看原文切到繁体。")
+                    .font(DS.FontToken.caption)
+                    .foregroundStyle(theme.secondaryText)
             }
 
             VStack(alignment: .leading, spacing: 10) {
                 Text("字号")
                     .font(DS.FontToken.sub)
-                    .foregroundStyle(DS.ColorToken.textSecondary)
+                    .foregroundStyle(theme.secondaryText)
                 HStack(spacing: 10) {
                     ForEach(Array(fontPresets.enumerated()), id: \.offset) { _, preset in
                         presetButton(label: preset.label,
@@ -2325,19 +2486,19 @@ private struct ReadingSettingsView: View {
                 HStack(spacing: 12) {
                     Text("A")
                         .font(.system(size: 13, design: .serif))
-                        .foregroundStyle(DS.ColorToken.textSecondary)
+                        .foregroundStyle(theme.secondaryText)
                     Slider(value: $fontSize, in: 15...28, step: 1)
                         .accessibilityLabel("字号")
                     Text("A")
                         .font(.system(size: 21, design: .serif))
-                        .foregroundStyle(DS.ColorToken.textSecondary)
+                        .foregroundStyle(theme.secondaryText)
                 }
             }
 
             VStack(alignment: .leading, spacing: 10) {
                 Text("行距")
                     .font(DS.FontToken.sub)
-                    .foregroundStyle(DS.ColorToken.textSecondary)
+                    .foregroundStyle(theme.secondaryText)
                 HStack(spacing: 10) {
                     ForEach(Array(spacingPresets.enumerated()), id: \.offset) { _, preset in
                         presetButton(label: preset.label,
@@ -2353,7 +2514,7 @@ private struct ReadingSettingsView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text("背景")
                     .font(DS.FontToken.sub)
-                    .foregroundStyle(DS.ColorToken.textSecondary)
+                    .foregroundStyle(theme.secondaryText)
                 HStack(spacing: 14) {
                     ForEach(ReadingTheme.allCases, id: \.rawValue) { option in
                         Button {
@@ -2368,8 +2529,8 @@ private struct ReadingSettingsView: View {
                                             RoundedRectangle(cornerRadius: 12,
                                                              style: .continuous)
                                                 .stroke(themeRaw == option.rawValue
-                                                            ? Color.primary
-                                                            : Color.primary.opacity(0.15),
+                                                            ? theme.text
+                                                            : theme.separator,
                                                         lineWidth: themeRaw == option.rawValue ? 2 : 1))
                                     Text("道")
                                         .font(.system(size: 17, design: .serif))
@@ -2378,8 +2539,8 @@ private struct ReadingSettingsView: View {
                                 Text(option.title)
                                     .font(DS.FontToken.caption)
                                     .foregroundStyle(themeRaw == option.rawValue
-                                                        ? Color.primary
-                                                        : DS.ColorToken.textSecondary)
+                                                        ? theme.text
+                                                        : theme.secondaryText)
                             }
                         }
                         .buttonStyle(PressableStyle())
@@ -2391,7 +2552,9 @@ private struct ReadingSettingsView: View {
                 }
             }
 
-            Text("道可道，非常道。名可名，非常名。")
+            Text(scriptRaw == "trad"
+                 ? "道可道，非常道。名可名，非常名。眾人皆醉我獨醒。"
+                 : "道可道，非常道。名可名，非常名。众人皆醉我独醒。")
                 .font(.system(size: CGFloat(fontSize), design: .serif))
                 .foregroundStyle(theme.text)
                 .lineSpacing(CGFloat(lineSpacing))
@@ -2408,6 +2571,7 @@ private struct ReadingSettingsView: View {
             Spacer(minLength: 0)
         }
         .padding(20)
+        .background(theme.background.ignoresSafeArea())
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
@@ -2419,9 +2583,10 @@ private struct ReadingSettingsView: View {
                 .font(.system(size: 14, weight: selected ? .semibold : .regular))
                 .frame(maxWidth: .infinity)
                 .frame(height: 38)
-                .background(selected ? Color.primary : Color.primary.opacity(0.05),
+                .background(selected ? theme.text : theme.surface,
                             in: Capsule())
-                .foregroundStyle(selected ? DS.ColorToken.onAccent : Color.primary)
+                .foregroundStyle(selected ? theme.background : theme.text)
+                .overlay(Capsule().stroke(theme.separator, lineWidth: 1))
         }
         .buttonStyle(PressableStyle())
         .accessibilityAddTraits(selected ? [.isSelected] : [])
@@ -2439,6 +2604,14 @@ private struct ChapterTocView: View {
     var onSelect: (TocItem) -> Void
     var onRetry: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var tocQuery = ""
+
+    private var visibleItems: [(index: Int, item: TocItem)] {
+        let query = tocQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let indexed = Array(items.enumerated()).map { (index: $0.offset, item: $0.element) }
+        guard !query.isEmpty else { return indexed }
+        return indexed.filter { $0.item.title.localizedCaseInsensitiveContains(query) }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -2465,6 +2638,33 @@ private struct ChapterTocView: View {
             .padding(.top, 18)
             .padding(.bottom, 10)
 
+            if !items.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 14))
+                        .foregroundStyle(theme.secondaryText)
+                    TextField("搜章名", text: $tocQuery)
+                        .font(.system(size: 15))
+                        .foregroundStyle(theme.text)
+                        .autocorrectionDisabled()
+                        .submitLabel(.search)
+                    if !tocQuery.isEmpty {
+                        Button {
+                            tocQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(theme.secondaryText)
+                        }
+                        .accessibilityLabel("清除搜索")
+                    }
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 40)
+                .background(theme.surface, in: Capsule())
+                .padding(.horizontal, 20)
+                .padding(.bottom, 10)
+            }
+
             if items.isEmpty {
                 VStack(spacing: 12) {
                     ProgressView()
@@ -2480,10 +2680,10 @@ private struct ChapterTocView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                                tocRow(index: index, item: item)
-                                    .id(item.id)
-                                if index < items.count - 1 {
+                            ForEach(visibleItems, id: \.item.id) { entry in
+                                tocRow(index: entry.index, item: entry.item)
+                                    .id(entry.item.id)
+                                if entry.index < items.count - 1 {
                                     Divider()
                                         .overlay(theme.separator)
                                         .padding(.leading, 52)
@@ -2498,6 +2698,13 @@ private struct ChapterTocView: View {
                         try? await Task.sleep(nanoseconds: 80_000_000)
                         if items.contains(where: { $0.id == currentId }) {
                             proxy.scrollTo(currentId, anchor: .center)
+                        }
+                    }
+                    .overlay {
+                        if visibleItems.isEmpty {
+                            Text("没搜到这一章，换个词试试。")
+                                .font(DS.FontToken.sub)
+                                .foregroundStyle(theme.secondaryText)
                         }
                     }
                 }
@@ -2554,6 +2761,7 @@ private struct ChapterTocView: View {
 private struct NoteEditorView: View {
     @Binding var draft: String
     let chapterTitle: String
+    let quote: String?
     let theme: ReadingTheme
     var onSave: () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -2581,6 +2789,24 @@ private struct NoteEditorView: View {
                         in: .whitespacesAndNewlines).isEmpty)
                     .opacity(draft.trimmingCharacters(
                         in: .whitespacesAndNewlines).isEmpty ? 0.35 : 1)
+            }
+
+            if let quote, !quote.isEmpty {
+                Text(quote)
+                    .font(.system(size: 14, design: .serif))
+                    .foregroundStyle(theme.secondaryText)
+                    .lineLimit(3)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(theme.surface,
+                                in: RoundedRectangle(cornerRadius: DS.Radius.small,
+                                                     style: .continuous))
+                    .overlay(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(DS.ColorToken.brandRed)
+                            .frame(width: 3)
+                            .padding(.vertical, 6)
+                    }
             }
 
             ZStack(alignment: .topLeading) {
@@ -2618,226 +2844,241 @@ private struct NoteEditorView: View {
     }
 }
 
-// MARK: - 可选正文（UITextView 桥接）
+// MARK: - 整章正文（单个可滚动 UITextView）
 
-/// 单段可选文本：长按选字，系统菜单加「高亮 / 分享卡片」，
-/// 单击（等双击判定失败后）按上下半屏翻页。自身不滚动，高度自适应，
-/// 外层 SwiftUI ScrollView 负责整页滚动。
-private struct SelectableTextView: UIViewRepresentable {
-    let paragraphIndex: Int
+/// YouVersion 式阅读面：整章一个 UITextView，TextKit 按视口增量布局，
+/// 长章滚动不卡；跨段选字、点高亮命中、滚动进度、进度拖拽都走原生。
+/// 点正文（非高亮、非选区）切换顶底工具栏；点高亮弹改色/笔记/删除条；
+/// 长按选字走底部操作条，系统菜单只留复制，避免双菜单。
+private struct ChapterTextView: UIViewRepresentable {
     let attributedText: NSAttributedString
+    /// 原文长度（UTF-16）：白话附在原文之后，选区/高亮只认原文区。
+    let bodyLength: Int
+    let highlightRanges: [(item: HighlightItem, range: NSRange)]
     let tintColor: UIColor
-    /// 递增即清除本段选区（保存高亮/切章/点取消时）。
+    let backgroundColor: UIColor
+    /// 递增即清除选区（保存高亮/切章/点关闭时）。
     let clearToken: Int
-    /// 当前选区是否在本段；不是则清掉本段残留选区。
-    let isActiveSelection: Bool
-    var onSelectionChange: (Int, String?) -> Void
-    var onHighlight: (String) -> Void
-    var onShare: (String) -> Void
-    /// true = 点了下半屏（下一页），false = 上半屏（上一页）。
-    var onTapPage: (Bool) -> Void
+    /// 底部进度条拖拽指令：token 变化时滚到 fraction。
+    let scrollCommand: (token: Int, fraction: Double)
+    /// 跳转指令：token 变化时滚到 quote 处并闪一下。
+    let jumpCommand: (token: Int, quote: String)
+    var onSelectionChange: (String?, NSRange?) -> Void
+    var onTapHighlight: (HighlightItem) -> Void
+    var onTapBody: () -> Void
+    var onScrollFraction: (Double) -> Void
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(self)
-    }
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> UITextView {
         let textView = UITextView()
         textView.isEditable = false
         textView.isSelectable = true
-        textView.isScrollEnabled = false
-        textView.backgroundColor = .clear
-        textView.textContainerInset = .zero
+        textView.isScrollEnabled = true
+        textView.alwaysBounceVertical = true
+        textView.showsVerticalScrollIndicator = false
+        textView.textContainerInset = UIEdgeInsets(top: 8, left: 0, bottom: 32, right: 0)
         textView.textContainer.lineFragmentPadding = 0
-        textView.dataDetectorTypes = []
-        textView.adjustsFontForContentSizeCategory = false
         textView.delegate = context.coordinator
-        textView.tintColor = tintColor
         textView.attributedText = attributedText
+        textView.tintColor = tintColor
+        textView.backgroundColor = backgroundColor
+        context.coordinator.lastText = attributedText
+        context.coordinator.lastClearToken = clearToken
+        context.coordinator.lastScrollToken = scrollCommand.token
+        context.coordinator.lastJumpToken = jumpCommand.token
 
-        // 单击翻页要等双击（选词）判定失败，避免双击选词时误翻页。
         let tap = UITapGestureRecognizer(
             target: context.coordinator,
             action: #selector(Coordinator.handleTap(_:)))
         tap.delegate = context.coordinator
-        let doubleTap = UITapGestureRecognizer(
-            target: context.coordinator,
-            action: #selector(Coordinator.handleDoubleTap(_:)))
-        doubleTap.numberOfTapsRequired = 2
-        doubleTap.delegate = context.coordinator
-        tap.require(toFail: doubleTap)
         textView.addGestureRecognizer(tap)
-        textView.addGestureRecognizer(doubleTap)
         return textView
     }
 
     func updateUIView(_ textView: UITextView, context: Context) {
-        context.coordinator.parent = self
-        if textView.attributedText != attributedText {
+        let coordinator = context.coordinator
+        coordinator.parent = self
+        textView.tintColor = tintColor
+        textView.backgroundColor = backgroundColor
+
+        // 只在内容真变了才替换（字号/背景/简繁/高亮变化），
+        // 并尽量保住滚动位置锚点（首个可见字符）。
+        if coordinator.lastText !== attributedText,
+           !coordinator.lastText.isEqual(to: attributedText) {
+            let anchor = coordinator.firstVisibleCharacterIndex(in: textView)
             let selected = textView.selectedRange
             textView.attributedText = attributedText
-            // 字号/行距/主题变化时尽量保留选区。
+            coordinator.lastText = attributedText
             if selected.length > 0,
                selected.location + selected.length <= attributedText.length {
                 textView.selectedRange = selected
             }
-        }
-        if textView.tintColor != tintColor {
-            textView.tintColor = tintColor
-        }
-        if context.coordinator.lastClearToken != clearToken {
-            context.coordinator.lastClearToken = clearToken
-            if textView.selectedRange.length > 0 {
-                textView.selectedRange = NSRange(location: 0, length: 0)
+            if let anchor {
+                coordinator.scrollCharacterToTop(anchor, in: textView)
             }
-        } else if !isActiveSelection, textView.selectedRange.length > 0 {
-            // 选区已移到别的段落，清掉本段残留高亮选区。
-            textView.selectedRange = NSRange(location: 0, length: 0)
         }
-    }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView,
-                      context: Context) -> CGSize? {
-        let width = proposal.width ?? (UIScreen.main.bounds.width - 40)
-        guard width > 0 else { return nil }
-        let size = uiView.sizeThatFits(
-            CGSize(width: width, height: .greatestFiniteMagnitude))
-        return CGSize(width: width, height: ceil(size.height))
+        if coordinator.lastClearToken != clearToken {
+            coordinator.lastClearToken = clearToken
+            if textView.selectedRange.length > 0 {
+                textView.selectedRange = NSRange(
+                    location: textView.selectedRange.location, length: 0)
+            }
+        }
+
+        if coordinator.lastScrollToken != scrollCommand.token {
+            coordinator.lastScrollToken = scrollCommand.token
+            coordinator.scroll(toFraction: scrollCommand.fraction, in: textView)
+        }
+
+        if coordinator.lastJumpToken != jumpCommand.token {
+            coordinator.lastJumpToken = jumpCommand.token
+            coordinator.jump(toQuote: jumpCommand.quote, in: textView)
+        }
     }
 
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
-        var parent: SelectableTextView
-        var lastClearToken: Int
+        var parent: ChapterTextView
+        var lastText = NSAttributedString()
+        var lastClearToken = 0
+        var lastScrollToken = 0
+        var lastJumpToken = 0
+        private var lastReportedFraction = -1.0
 
-        init(_ parent: SelectableTextView) {
-            self.parent = parent
-            self.lastClearToken = parent.clearToken
-        }
+        init(_ parent: ChapterTextView) { self.parent = parent }
+
+        // MARK: 选区
 
         func textViewDidChangeSelection(_ textView: UITextView) {
             let range = textView.selectedRange
-            let nsText = (textView.attributedText?.string ?? "") as NSString
             guard range.length > 0,
-                  range.location + range.length <= nsText.length else {
-                parent.onSelectionChange(parent.paragraphIndex, nil)
+                  range.location != NSNotFound,
+                  range.location < parent.bodyLength else {
+                parent.onSelectionChange(nil, nil)
                 return
             }
-            parent.onSelectionChange(parent.paragraphIndex,
-                                     nsText.substring(with: range))
+            // 选区跨进白话区时只取原文部分。
+            let clamped = NSRange(
+                location: range.location,
+                length: min(range.length, parent.bodyLength - range.location))
+            let quote = (textView.text as NSString).substring(with: clamped)
+            parent.onSelectionChange(quote, clamped)
         }
 
-        /// 长按选字菜单：系统菜单（拷贝等）前加「高亮 / 分享卡片」。
-        func textView(_ textView: UITextView, editMenuForTextIn range: NSRange,
+        /// 系统菜单只留复制，高亮/笔记/分享走底部操作条（防双菜单）。
+        func textView(_ textView: UITextView,
+                      editMenuForTextIn range: NSRange,
                       suggestedActions: [UIMenuElement]) -> UIMenu? {
-            let nsText = (textView.attributedText?.string ?? "") as NSString
-            guard range.length > 0,
-                  range.location + range.length <= nsText.length else {
-                return UIMenu(children: suggestedActions)
+            let copy = UIAction(title: "复制",
+                                image: UIImage(systemName: "doc.on.doc")) { _ in
+                UIPasteboard.general.string =
+                    (textView.text as NSString).substring(with: range)
             }
-            let quote = nsText.substring(with: range)
-            let highlight = UIAction(
-                title: "高亮",
-                image: UIImage(systemName: "highlighter")) { [weak self] _ in
-                self?.parent.onHighlight(quote)
-            }
-            let share = UIAction(
-                title: "分享卡片",
-                image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in
-                self?.parent.onShare(quote)
-            }
-            return UIMenu(children: [highlight, share] + suggestedActions)
+            return UIMenu(children: [copy])
         }
+
+        // MARK: 点按：高亮命中 vs 切换工具栏
 
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
             guard let textView = gesture.view as? UITextView else { return }
-            // 有选区时点按只取消选区（系统行为），不翻页；
-            // 父视图还会用 selectedQuote 再挡一层。
+            // 有选区时点按只取消选区（原生行为），不切换工具栏。
             if textView.selectedRange.length > 0 { return }
-            let point = gesture.location(in: nil)
-            let height = textView.window?.bounds.height
-                ?? UIScreen.main.bounds.height
-            parent.onTapPage(point.y > height / 2)
+            let point = gesture.location(in: textView)
+            if let index = characterIndex(at: point, in: textView),
+               let hit = parent.highlightRanges.first(where: {
+                   NSLocationInRange(index, $0.range)
+               }) {
+                parent.onTapHighlight(hit.item)
+                return
+            }
+            parent.onTapBody()
         }
 
-        @objc func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
-            // 只为让单击等双击判定失败；选词交给 UITextView 自己。
-        }
-
+        /// 与系统长按选字/双击选词共存：只认单击且不吞手势。
         func gestureRecognizer(
             _ gestureRecognizer: UIGestureRecognizer,
-            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
         ) -> Bool {
             true
         }
-    }
-}
 
-// MARK: - 朗读
+        private func characterIndex(at point: CGPoint,
+                                    in textView: UITextView) -> Int? {
+            let layoutManager = textView.layoutManager
+            let adjusted = CGPoint(
+                x: point.x - textView.textContainerInset.left,
+                y: point.y - textView.textContainerInset.top)
+            let glyphIndex = layoutManager.glyphIndex(
+                for: adjusted, in: textView.textContainer)
+            let glyphRect = layoutManager.boundingRect(
+                forGlyphRange: NSRange(location: glyphIndex, length: 1),
+                in: textView.textContainer)
+            // 点在字形附近才算命中，点空白不误判高亮。
+            guard glyphRect.insetBy(dx: -6, dy: -4).contains(adjusted) else {
+                return nil
+            }
+            return layoutManager.characterIndexForGlyph(at: glyphIndex)
+        }
 
-private final class SpeechController: NSObject, ObservableObject,
-                                     AVSpeechSynthesizerDelegate {
-    @Published private(set) var speaking = false
-    private let synthesizer = AVSpeechSynthesizer()
+        // MARK: 滚动进度 / 跳转
 
-    override init() {
-        super.init()
-        synthesizer.delegate = self
-    }
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            let maxOffset = scrollView.contentSize.height - scrollView.bounds.height
+            let fraction = maxOffset <= 0
+                ? 1.0
+                : min(max(Double(scrollView.contentOffset.y / maxOffset), 0), 1)
+            if abs(fraction - lastReportedFraction) >= 0.002 {
+                lastReportedFraction = fraction
+                parent.onScrollFraction(fraction)
+            }
+        }
 
-    func toggle(text: String) {
-        if synthesizer.isSpeaking {
-            stop()
-        } else {
-            guard !text.isEmpty else { return }
-            let utterance = AVSpeechUtterance(string: text)
-            utterance.voice = AVSpeechSynthesisVoice(language: "zh-CN")
-            utterance.rate = 0.46
-            synthesizer.speak(utterance)
-            speaking = true
+        func scroll(toFraction fraction: Double, in textView: UITextView) {
+            textView.layoutIfNeeded()
+            let maxOffset = max(textView.contentSize.height - textView.bounds.height, 0)
+            let y = CGFloat(min(max(fraction, 0), 1)) * maxOffset
+            textView.setContentOffset(CGPoint(x: 0, y: y), animated: false)
+        }
+
+        func jump(toQuote quote: String, in textView: UITextView) {
+            let nsText = textView.text as NSString
+            var range = nsText.range(of: quote)
+            if range.location == NSNotFound {
+                // 简繁不一致时转一遍再找。
+                let converted = ChapterView.convertScript(quote, toSimplified: true)
+                range = nsText.range(of: converted)
+            }
+            if range.location == NSNotFound {
+                let converted = ChapterView.convertScript(quote, toSimplified: false)
+                range = nsText.range(of: converted)
+            }
+            guard range.location != NSNotFound else { return }
+            textView.scrollRangeToVisible(range)
+            // 闪一下选区让人找到位置，随后清掉。
+            textView.selectedRange = range
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak textView] in
+                guard let textView,
+                      textView.selectedRange == range else { return }
+                textView.selectedRange = NSRange(location: range.location, length: 0)
+            }
+        }
+
+        func firstVisibleCharacterIndex(in textView: UITextView) -> Int? {
+            let point = CGPoint(x: 4, y: textView.contentOffset.y + 12)
+            return characterIndex(at: point, in: textView)
+        }
+
+        func scrollCharacterToTop(_ index: Int, in textView: UITextView) {
+            guard index < textView.textStorage.length else { return }
+            let glyphRange = textView.layoutManager.glyphRange(
+                forCharacterRange: NSRange(location: index, length: 1),
+                actualCharacterRange: nil)
+            let rect = textView.layoutManager.boundingRect(
+                forGlyphRange: glyphRange, in: textView.textContainer)
+            let y = rect.minY + textView.textContainerInset.top - 12
+            let maxOffset = max(textView.contentSize.height - textView.bounds.height, 0)
+            textView.contentOffset = CGPoint(x: 0, y: min(max(y, 0), maxOffset))
         }
     }
-
-    func stop() {
-        if synthesizer.isSpeaking {
-            synthesizer.stopSpeaking(at: .immediate)
-        }
-        speaking = false
-    }
-
-    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer,
-                           didFinish utterance: AVSpeechUtterance) {
-        DispatchQueue.main.async { [weak self] in self?.speaking = false }
-    }
-
-    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer,
-                           didCancel utterance: AVSpeechUtterance) {
-        DispatchQueue.main.async { [weak self] in self?.speaking = false }
-    }
-}
-
-// MARK: - 滚动度量（进度 + 翻页锚点）
-
-private struct ReadingMetrics: Equatable {
-    var contentFrame: CGRect?
-    var paragraphFrames: [Int: CGRect] = [:]
-}
-
-private struct ReadingMetricsKey: PreferenceKey {
-    static var defaultValue = ReadingMetrics()
-
-    static func reduce(value: inout ReadingMetrics,
-                       nextValue: () -> ReadingMetrics) {
-        let next = nextValue()
-        if let frame = next.contentFrame {
-            value.contentFrame = frame
-        }
-        value.paragraphFrames.merge(next.paragraphFrames) { _, new in new }
-    }
-}
-
-/// 段落 frame 存引用盒子，滚动时更新不触发整页重渲染；
-/// 只有进度百分比变化时才写 @State。
-private final class ReadingMetricsBox {
-    var contentFrame: CGRect = .zero
-    var paragraphFrames: [Int: CGRect] = [:]
 }
