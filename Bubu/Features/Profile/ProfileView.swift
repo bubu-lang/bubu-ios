@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import PhotosUI
 import AuthenticationServices
+import SafariServices
 
 /// 我的页（build 8）：
 /// - 未登录只显示登录卡 + 收藏/记录合并登录引导 + 设置里的设备项
@@ -13,6 +14,14 @@ struct ProfileView: View {
     @ObservedObject private var notifications = NotificationManager.shared
     @State private var showLogin = false
     @State private var showLogoutConfirm = false
+    /// 隐私政策 / 用户协议网页（Safari 内嵌，未登录也能看）。
+    @State private var legalPage: LegalPage?
+    /// 注销账号两次确认 + 结果提示（build 9）。
+    @State private var showDeleteAccountConfirm1 = false
+    @State private var showDeleteAccountConfirm2 = false
+    @State private var deletingAccount = false
+    @State private var deleteAccountDone = false
+    @State private var deleteAccountError: String?
     @State private var readings: [APIClient.ReadingRecord] = []
     @State private var readingsLoaded = false
     @State private var readingsFailed = false
@@ -66,6 +75,24 @@ struct ProfileView: View {
         likedLoaded = true
     }
 
+    /// 注销账号（DELETE /me）：成功后复用 logout 本地全清回未登录；
+    /// 失败留在登录态并如实提示，不假装已注销。
+    private func deleteAccount() {
+        guard !deletingAccount else { return }
+        deletingAccount = true
+        Task { @MainActor in
+            defer { deletingAccount = false }
+            do {
+                try await APIClient.shared.deleteAccount()
+                store.logout()
+                deleteAccountDone = true
+            } catch {
+                deleteAccountError = (error as? LocalizedError)?.errorDescription
+                    ?? "注销没成功，联网后再试。"
+            }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             ScrollViewReader { proxy in
@@ -103,6 +130,43 @@ struct ProfileView: View {
             .sheet(isPresented: $showLogin) {
                 LoginView()
                     .environmentObject(store)
+            }
+            .sheet(item: $legalPage) { page in
+                SafariView(url: page.url)
+                    .ignoresSafeArea()
+            }
+            .confirmationDialog("注销账号？", isPresented: $showDeleteAccountConfirm1,
+                                titleVisibility: .visible) {
+                Button("继续注销", role: .destructive) {
+                    // 等第一个弹窗收起再弹第二个，避免叠弹被吞。
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        showDeleteAccountConfirm2 = true
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("注销后账号和全部数据（连卜、好运、喜欢、占卜记录、计划进度、生日档案、好友）都会被删除，不可恢复。")
+            }
+            .alert("真的注销吗？", isPresented: $showDeleteAccountConfirm2) {
+                Button("确认注销", role: .destructive) {
+                    deleteAccount()
+                }
+                Button("再想想", role: .cancel) {}
+            } message: {
+                Text("这是最后一次确认。注销后无法找回这个账号和里面的数据。")
+            }
+            .alert("账号已注销", isPresented: $deleteAccountDone) {
+                Button("知道了", role: .cancel) {}
+            } message: {
+                Text("账号和数据已删除，本机也已清空。")
+            }
+            .alert("注销没成功", isPresented: Binding(
+                get: { deleteAccountError != nil },
+                set: { if !$0 { deleteAccountError = nil } }
+            )) {
+                Button("知道了", role: .cancel) { deleteAccountError = nil }
+            } message: {
+                Text(deleteAccountError ?? "")
             }
             .confirmationDialog("退出登录？", isPresented: $showLogoutConfirm,
                                 titleVisibility: .visible) {
@@ -224,10 +288,42 @@ struct ProfileView: View {
             }
             .buttonStyle(PressableStyle())
             rowDivider
+            feedbackAndLegalRows
+            rowDivider
             settingRow(icon: "info.circle", title: "版本", value: versionText,
                        showChevron: false)
         }
         .dsCard()
+    }
+
+    /// 意见反馈 + 隐私政策 + 用户协议：未登录/已登录设置共用，
+    /// 协议走 Safari 内嵌打开后端网页，未登录也能看。
+    private var feedbackAndLegalRows: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            NavigationLink {
+                FeedbackView()
+            } label: {
+                settingRow(icon: "envelope", title: "意见反馈",
+                           value: "告诉我们哪里不好用")
+            }
+            .buttonStyle(PressableStyle())
+            rowDivider
+            Button {
+                legalPage = LegalPage(title: "隐私政策",
+                                      url: URL(string: "https://snaptiksave.pro/privacy")!)
+            } label: {
+                settingRow(icon: "hand.raised", title: "隐私政策", value: "")
+            }
+            .buttonStyle(PressableStyle())
+            rowDivider
+            Button {
+                legalPage = LegalPage(title: "用户协议",
+                                      url: URL(string: "https://snaptiksave.pro/terms")!)
+            } label: {
+                settingRow(icon: "doc.text", title: "用户协议", value: "")
+            }
+            .buttonStyle(PressableStyle())
+        }
     }
 
     // MARK: 已登录头部与统计
@@ -633,6 +729,29 @@ struct ProfileView: View {
             .buttonStyle(PressableStyle())
             rowDivider
 
+            NavigationLink {
+                BlockedUsersView()
+            } label: {
+                settingRow(icon: "person.slash", title: "已拉黑",
+                           value: "查看和解除拉黑")
+            }
+            .buttonStyle(PressableStyle())
+            rowDivider
+
+            feedbackAndLegalRows
+            rowDivider
+
+            Button {
+                showDeleteAccountConfirm1 = true
+            } label: {
+                settingRow(icon: "trash", title: "注销账号",
+                           value: deletingAccount ? "注销中…" : "删除账号和全部数据",
+                           destructive: true)
+            }
+            .buttonStyle(PressableStyle())
+            .disabled(deletingAccount)
+            rowDivider
+
             settingRow(icon: "info.circle", title: "版本", value: versionText,
                        showChevron: false)
         }
@@ -654,20 +773,16 @@ struct ProfileView: View {
     }
 
     /// 版本号读 Bundle（MARKETING_VERSION / CURRENT_PROJECT_VERSION），不写死。
-    private var versionText: String {
-        let info = Bundle.main.infoDictionary
-        let short = info?["CFBundleShortVersionString"] as? String ?? "1.0.0"
-        let build = info?["CFBundleVersion"] as? String ?? "8"
-        return "\(short) (\(build))"
-    }
+    private var versionText: String { APIClient.appVersion }
 
     private func settingRow(icon: String, title: String, value: String,
-                            showChevron: Bool = true) -> some View {
+                            showChevron: Bool = true,
+                            destructive: Bool = false) -> some View {
         HStack(spacing: 14) {
             settingIcon(icon)
             Text(title)
                 .font(DS.FontToken.body)
-                .foregroundStyle(DS.ColorToken.textPrimary)
+                .foregroundStyle(destructive ? .red : DS.ColorToken.textPrimary)
             Spacer(minLength: 0)
             Text(value)
                 .font(DS.FontToken.sub)
@@ -683,6 +798,160 @@ struct ProfileView: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(title)，\(value)")
+    }
+}
+
+// MARK: - 隐私政策 / 用户协议（Safari 内嵌）与意见反馈（build 9）
+
+/// 协议网页：后端 /privacy、/terms，未登录也能打开。
+private struct LegalPage: Identifiable {
+    let title: String
+    let url: URL
+    var id: String { url.absoluteString }
+}
+
+private struct SafariView: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> SFSafariViewController {
+        SFSafariViewController(url: url)
+    }
+
+    func updateUIViewController(_ controller: SFSafariViewController,
+                                context: Context) {}
+}
+
+/// 意见反馈（POST /feedback）：未登录也能交，联系方式可选。
+struct FeedbackView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var content = ""
+    @State private var contact = ""
+    @State private var sending = false
+    @State private var sent = false
+    @State private var errorMessage: String?
+
+    private var trimmedContent: String {
+        content.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    private var canSend: Bool { !sending && !trimmedContent.isEmpty }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: DS.Spacing.cardGap) {
+                if sent {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 34))
+                            .foregroundStyle(DS.ColorToken.brandRed)
+                        Text("收到了，谢谢你")
+                            .font(DS.FontToken.title)
+                        Text("我们会认真看。留了联系方式的话，可能会回你。")
+                            .font(DS.FontToken.sub)
+                            .foregroundStyle(DS.ColorToken.textSecondary)
+                        Button {
+                            dismiss()
+                        } label: {
+                            Text("返回")
+                                .font(.system(size: 14, weight: .semibold))
+                                .padding(.horizontal, 22)
+                                .frame(height: 40)
+                                .background(Color.primary, in: Capsule())
+                                .foregroundStyle(DS.ColorToken.onAccent)
+                        }
+                        .buttonStyle(PressableStyle())
+                        .accessibilityLabel("返回")
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .dsCard()
+                    .riseIn(0)
+                } else {
+                    VStack(alignment: .leading, spacing: 10) {
+                        SectionHeader(title: "想说什么")
+                        TextEditor(text: $content)
+                            .font(DS.FontToken.body)
+                            .frame(minHeight: 140)
+                            .padding(8)
+                            .background(Color.primary.opacity(0.04),
+                                        in: RoundedRectangle(cornerRadius: DS.Radius.small,
+                                                             style: .continuous))
+                            .accessibilityLabel("反馈内容")
+                        Text("哪里不好用、想要什么功能、哪里算错了，都可以说。")
+                            .font(DS.FontToken.caption)
+                            .foregroundStyle(DS.ColorToken.textSecondary)
+                    }
+                    .dsCard()
+                    .riseIn(0)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        SectionHeader(title: "联系方式（可选）")
+                        TextField("邮箱或微信，不留也行", text: $contact)
+                            .font(DS.FontToken.body)
+                            .autocapitalization(.none)
+                            .autocorrectionDisabled()
+                            .submitLabel(.done)
+                            .padding(.horizontal, 14)
+                            .frame(height: 48)
+                            .background(Color.primary.opacity(0.04),
+                                        in: RoundedRectangle(cornerRadius: DS.Radius.small,
+                                                             style: .continuous))
+                            .accessibilityLabel("联系方式，可选")
+                    }
+                    .dsCard()
+                    .riseIn(1)
+
+                    if let errorMessage {
+                        Text(errorMessage)
+                            .font(DS.FontToken.sub)
+                            .foregroundStyle(.red)
+                            .accessibilityLabel("提示：\(errorMessage)")
+                    }
+
+                    Button {
+                        send()
+                    } label: {
+                        HStack(spacing: 8) {
+                            if sending { ProgressView().tint(DS.ColorToken.onAccent) }
+                            Text("提交反馈")
+                                .font(.system(size: 15, weight: .semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 50)
+                        .background(canSend ? Color.primary : Color.primary.opacity(0.25),
+                                    in: Capsule())
+                        .foregroundStyle(DS.ColorToken.onAccent)
+                    }
+                    .buttonStyle(PressableStyle())
+                    .disabled(!canSend)
+                    .riseIn(2)
+                    .accessibilityLabel("提交反馈")
+                }
+            }
+            .padding(.horizontal, DS.Spacing.page)
+            .padding(.top, 8)
+            .padding(.bottom, 36)
+        }
+        .background(DS.ColorToken.background)
+        .navigationTitle("意见反馈")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func send() {
+        guard canSend else { return }
+        sending = true
+        errorMessage = nil
+        let trimmedContact = contact.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task { @MainActor in
+            defer { sending = false }
+            do {
+                try await APIClient.shared.submitFeedback(
+                    content: trimmedContent,
+                    contact: trimmedContact.isEmpty ? nil : trimmedContact)
+                sent = true
+            } catch {
+                errorMessage = (error as? LocalizedError)?.errorDescription
+                    ?? "没提交上，联网后再试。"
+            }
+        }
     }
 }
 
