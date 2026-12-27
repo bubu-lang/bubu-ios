@@ -6,7 +6,7 @@ import UIKit
 /// 引导静心卡 / 人设卡 / 继续计划卡。
 /// build 8：未登录不显示连卜闪电、问候不带昵称；铃铛进通知中心
 /// （未登录弹登录），放大镜进真搜索页（/search）；朋友页签是真好友
-/// （邀请码加好友）；每日一卜只有一个爱心，点赞即收藏。
+/// （邀请码加好友）；每日一卜只有一个爱心，点赞即喜欢。
 /// 数字全部真数据，拉不到就隐藏，不造假。
 @MainActor
 final class HomeViewModel: ObservableObject {
@@ -50,7 +50,7 @@ final class HomeViewModel: ObservableObject {
 
     @Published var likeError: String?
 
-    /// 点赞即收藏：成功后 onChange 回调把状态落进 Store.likedDaily，
+    /// 点赞即喜欢：成功后 onChange 回调把状态落进 Store.likedDaily，
     /// 「我喜欢的」立刻能看到；失败回滚心形与计数。
     func toggleLike(onChange: ((Bool) -> Void)? = nil) {
         guard let id = remoteDailyID, APIClient.shared.isLoggedIn else { return }
@@ -393,8 +393,8 @@ struct HomeView: View {
         .accessibilityElement(children: .contain)
     }
 
-    /// 卡片底部：只有一个爱心点赞（点赞即收藏，进「我喜欢的」），
-    /// 没有其它收藏入口；右横三点「更多」菜单（阅读整篇/分享/复制）。
+    /// 卡片底部：只有一个爱心点赞（点赞即喜欢，进「我喜欢的」），
+    /// 没有其它入口；右横三点「更多」菜单（阅读整篇/分享/复制）。
     private var heroActions: some View {
         HStack(spacing: 0) {
             // 点赞数只显示后端真数；没拉到就只显示「点赞」，不显示假基数。
