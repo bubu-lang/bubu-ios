@@ -176,7 +176,7 @@ struct DivinationView: View {
             .padding(.vertical, 10)
             .contentShape(Rectangle())
         }
-        .buttonStyle(PressableStyle())
+        .buttonStyle(.plain)
         .accessibilityLabel("\(title)，\(subtitle)")
     }
 
@@ -271,7 +271,7 @@ struct SchoolListView: View {
                                 .padding(.vertical, 10)
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(PressableStyle())
+                            .buttonStyle(.plain)
                             if index < SeedData.schools.filter({ $0.region == region }).count - 1 {
                                 Divider()
                                     .overlay(DS.ColorToken.separator)
@@ -412,7 +412,7 @@ struct SchoolDetailView: View {
                                                      style: .continuous))
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(PressableStyle())
+                .buttonStyle(.plain)
             }
         }
     }
