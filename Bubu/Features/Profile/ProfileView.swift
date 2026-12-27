@@ -286,7 +286,7 @@ struct ProfileView: View {
                            value: notifications.enabledCount == 0
                                ? "未开启" : "已开 \(notifications.enabledCount) 项")
             }
-            .buttonStyle(PressableStyle())
+            .buttonStyle(.plain)
             rowDivider
             feedbackAndLegalRows
             rowDivider
@@ -306,7 +306,7 @@ struct ProfileView: View {
                 settingRow(icon: "envelope", title: "意见反馈",
                            value: "告诉我们哪里不好用")
             }
-            .buttonStyle(PressableStyle())
+            .buttonStyle(.plain)
             rowDivider
             Button {
                 legalPage = LegalPage(title: "隐私政策",
@@ -395,7 +395,7 @@ struct ProfileView: View {
             } label: {
                 stat(value: "\(displayLuck)", label: "好运值", icon: "fish")
             }
-            .buttonStyle(PressableStyle())
+            .buttonStyle(.plain)
             .accessibilityLabel("好运值 \(displayLuck)，点此攒好运")
             statDivider
             Button {
@@ -698,7 +698,7 @@ struct ProfileView: View {
                 settingRow(icon: "person", title: "编辑资料",
                            value: store.nickname.isEmpty ? "设置昵称和头像" : store.nickname)
             }
-            .buttonStyle(PressableStyle())
+            .buttonStyle(.plain)
             rowDivider
 
             NavigationLink {
@@ -707,7 +707,7 @@ struct ProfileView: View {
                 settingRow(icon: "calendar", title: "生日档案",
                            value: "\(store.profile.useLunar ? "农历" : "阳历") \(store.profile.year)-\(store.profile.month)-\(store.profile.day)")
             }
-            .buttonStyle(PressableStyle())
+            .buttonStyle(.plain)
             rowDivider
 
             NavigationLink {
@@ -717,7 +717,7 @@ struct ProfileView: View {
                            value: notifications.enabledCount == 0
                                ? "未开启" : "已开 \(notifications.enabledCount) 项")
             }
-            .buttonStyle(PressableStyle())
+            .buttonStyle(.plain)
             rowDivider
 
             Button {
@@ -735,7 +735,7 @@ struct ProfileView: View {
                 settingRow(icon: "person.slash", title: "已拉黑",
                            value: "查看和解除拉黑")
             }
-            .buttonStyle(PressableStyle())
+            .buttonStyle(.plain)
             rowDivider
 
             feedbackAndLegalRows
