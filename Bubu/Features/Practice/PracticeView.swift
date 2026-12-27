@@ -1,6 +1,7 @@
 import SwiftUI
 import AVKit
 import AVFoundation
+import UIKit
 
 /// 计划页：练功 + 读书都做成 YouVersion 式计划——
 /// 封面图、进度条、天数；下面保留 12 门功课跟练。
@@ -75,6 +76,11 @@ struct PracticeView: View {
     @State private var plans: [Plan] = PlanData.plans
     @State private var loadedRemote = false
     private let categories = ["中国功法", "瑜伽", "呼吸冥想"]
+    private var coursesByCategory: [(category: String, courses: [Course])] {
+        categories.map { category in
+            (category, SeedData.courses.filter { $0.category == category })
+        }
+    }
 
     /// 正在进行中的计划优先做大卡，没有就用第一个。
     private var activePlan: Plan? {
@@ -115,21 +121,21 @@ struct PracticeView: View {
                         .padding(.top, 10)
                         .riseIn(9)
 
-                    ForEach(Array(categories.enumerated()), id: \.offset) { catIndex, category in
+                    ForEach(Array(coursesByCategory.enumerated()), id: \.offset) { catIndex, group in
+                        let category = group.category
                         VStack(alignment: .leading, spacing: 0) {
                             Text(category)
                                 .font(DS.FontToken.sub)
                                 .foregroundStyle(DS.ColorToken.textSecondary)
                                 .padding(.bottom, 2)
-                            ForEach(Array(SeedData.courses.filter { $0.category == category }
-                                .enumerated()), id: \.element.id) { index, course in
+                            ForEach(Array(group.courses.enumerated()), id: \.element.id) { index, course in
                                 NavigationLink {
                                     CourseDetailView(course: course)
                                 } label: {
                                     courseRow(course)
                                 }
                                 .buttonStyle(PressableStyle())
-                                if index < SeedData.courses.filter({ $0.category == category }).count - 1 {
+                                if index < group.courses.count - 1 {
                                     Divider()
                                         .overlay(DS.ColorToken.separator)
                                         .padding(.leading, 52)
@@ -304,7 +310,8 @@ struct PlanDetailView: View {
                         ForEach(1...totalDays, id: \.self) { day in
                             let lesson = lessons.first { $0.day == day }
                             Button {
-                                withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                withAnimation(.spring(response: 0.35, dampingFraction: 0.65)) {
                                     store.togglePlanDay(plan.id, day)
                                 }
                             } label: {
@@ -315,6 +322,7 @@ struct PlanDetailView: View {
                                         .foregroundStyle(done.contains(day)
                                                          ? DS.ColorToken.brandRed
                                                          : DS.ColorToken.textSecondary.opacity(0.5))
+                                        .symbolEffect(.bounce, value: done.contains(day))
                                         .padding(.top, 1)
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(lesson.map { "第 \(day) 天 · \($0.title)" }
@@ -384,11 +392,13 @@ final class PracticeViewModel: ObservableObject {
     @Published var secondsLeft: Int = 0
     @Published var isRunning = false
     @Published var currentStep = 0
+    @Published var finished = false
     private var timer: Timer?
 
     func start(course: Course) {
         secondsLeft = course.minutes * 60
         currentStep = 0
+        finished = false
         isRunning = true
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
@@ -400,7 +410,9 @@ final class PracticeViewModel: ObservableObject {
                     let perStep = max(1, course.minutes * 60 / max(1, course.steps.count))
                     self.currentStep = min(course.steps.count - 1, elapsed / perStep)
                 } else {
+                    self.finished = true
                     self.stop()
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
                 }
             }
         }
@@ -413,6 +425,13 @@ final class PracticeViewModel: ObservableObject {
         isRunning = false
         timer?.invalidate()
         timer = nil
+    }
+
+    func reset() {
+        stop()
+        secondsLeft = 0
+        currentStep = 0
+        finished = false
     }
 
     var timeText: String {
@@ -434,6 +453,7 @@ private func mediaCategory(forCourseId id: String) -> String {
 
 struct CourseDetailView: View {
     let course: Course
+    var initialMediaId: String? = nil
     @StateObject private var viewModel = PracticeViewModel()
     @State private var media: [APIClient.MediaItem] = []
     @State private var mediaLoaded = false
@@ -442,9 +462,15 @@ struct CourseDetailView: View {
     @State private var playingAudioId: String?
     @State private var audioPlaying = false
 
-    private var videos: [APIClient.MediaItem] { media.filter { $0.kind == "video" } }
-    private var audios: [APIClient.MediaItem] { media.filter { $0.kind == "audio" } }
-    private var images: [APIClient.MediaItem] { media.filter { $0.kind == "image" } }
+    private var orderedMedia: [APIClient.MediaItem] {
+        guard let initialMediaId else { return media }
+        return media.sorted {
+            ($0.id == initialMediaId ? 0 : 1) < ($1.id == initialMediaId ? 0 : 1)
+        }
+    }
+    private var videos: [APIClient.MediaItem] { orderedMedia.filter { $0.kind == "video" } }
+    private var audios: [APIClient.MediaItem] { orderedMedia.filter { $0.kind == "audio" } }
+    private var images: [APIClient.MediaItem] { orderedMedia.filter { $0.kind == "image" } }
 
     var body: some View {
         ScrollView {
@@ -471,9 +497,11 @@ struct CourseDetailView: View {
                 mediaSection.riseIn(2)
 
                 VStack(spacing: 16) {
-                    Text(viewModel.secondsLeft == 0 && !viewModel.isRunning
-                         ? String(format: "%02d:00", course.minutes)
-                         : viewModel.timeText)
+                    Text(viewModel.finished
+                         ? "练完了"
+                         : viewModel.secondsLeft == 0 && !viewModel.isRunning
+                            ? String(format: "%02d:00", course.minutes)
+                            : viewModel.timeText)
                         .font(.system(size: 56, weight: .light, design: .monospaced))
                         .accessibilityLabel("剩余时间 \(viewModel.timeText)")
                     HStack(spacing: 12) {
@@ -486,7 +514,9 @@ struct CourseDetailView: View {
                                 viewModel.resume()
                             }
                         } label: {
-                            Text(viewModel.isRunning ? "暂停" : "开始跟练")
+                            Text(viewModel.isRunning ? "暂停"
+                                 : viewModel.finished ? "再练一次"
+                                 : viewModel.secondsLeft > 0 ? "继续跟练" : "开始跟练")
                                 .font(.system(size: 15, weight: .semibold))
                                 .padding(.horizontal, 28)
                                 .frame(height: 46)
@@ -495,9 +525,9 @@ struct CourseDetailView: View {
                         }
                         .buttonStyle(PressableStyle())
                         Button {
-                            viewModel.stop()
+                            viewModel.reset()
                         } label: {
-                            Text("结束")
+                            Text("重置")
                                 .font(.system(size: 15, weight: .semibold))
                                 .padding(.horizontal, 22)
                                 .frame(height: 46)
@@ -560,7 +590,8 @@ struct CourseDetailView: View {
 
     @MainActor
     private func loadMedia() async {
-        guard !mediaLoaded else { return }
+        guard !mediaLoaded || mediaFailed else { return }
+        mediaLoaded = false
         do {
             media = try await APIClient.shared.media(
                 category: mediaCategory(forCourseId: course.id))
@@ -591,10 +622,17 @@ struct CourseDetailView: View {
                         .font(DS.FontToken.body)
                         .foregroundStyle(DS.ColorToken.textPrimary)
                     Text(mediaFailed
-                         ? "检查网络后，重新进入这一页试试。"
+                         ? "网络不顺，点下面重试。"
                          : "这门功课的视频和音频还在整理中，先按下面步骤跟练。")
                         .font(DS.FontToken.sub)
                         .foregroundStyle(DS.ColorToken.textSecondary)
+                    if mediaFailed {
+                        Button("重试") {
+                            Task { await loadMedia() }
+                        }
+                        .font(.system(size: 14, weight: .semibold))
+                        .frame(minHeight: 44)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .dsCard()
@@ -673,7 +711,7 @@ struct CourseDetailView: View {
 
     private func imageCard(_ item: APIClient.MediaItem) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            AsyncImage(url: URL(string: item.url)) { phase in
+            AsyncImage(url: URL(string: item.url), transaction: Transaction(animation: .easeInOut(duration: 0.2))) { phase in
                 switch phase {
                 case .success(let image):
                     image.resizable().scaledToFill()
