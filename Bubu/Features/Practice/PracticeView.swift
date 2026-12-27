@@ -211,7 +211,7 @@ struct PracticeView: View {
             .clipShape(RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous))
             .shadow(color: .black.opacity(0.05), radius: 10, y: 2)
         }
-        .buttonStyle(PressableStyle())
+        .buttonStyle(.plain)
         .accessibilityLabel(store.isLoggedIn
                             ? "\(plan.title)，已完成 \(done.count) 天，共 \(plan.days) 天"
                             : "\(plan.title)，共 \(plan.days) 天，登录后记录进度")
