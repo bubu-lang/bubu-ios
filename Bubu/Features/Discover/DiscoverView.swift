@@ -209,7 +209,7 @@ struct DiscoverView: View {
                                         in: RoundedRectangle(cornerRadius: DS.Radius.card,
                                                              style: .continuous))
                     }
-                    .buttonStyle(PressableStyle())
+                    .buttonStyle(.plain)
                     .accessibilityLabel("按状态找：\(mood.name)")
                 }
             }
@@ -244,7 +244,7 @@ struct DiscoverView: View {
             }
             .dsCard()
         }
-        .buttonStyle(PressableStyle())
+        .buttonStyle(.plain)
         .accessibilityLabel("21派真排盘，心里没底卜一下")
     }
 
@@ -297,7 +297,7 @@ struct DiscoverView: View {
                                                         style: .continuous))
                             .shadow(color: .black.opacity(0.04), radius: 8, y: 2)
                         }
-                        .buttonStyle(PressableStyle())
+                        .buttonStyle(.plain)
                         .accessibilityLabel("\(plan.title)，\(plan.days)天")
                     }
                 }
@@ -349,7 +349,7 @@ struct DiscoverView: View {
                             .padding(.vertical, 11)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(PressableStyle())
+                        .buttonStyle(.plain)
                         .accessibilityLabel("擂台：\(battle.question)，\(battleSubtitle(battle))")
                         if index < battles.count - 1 {
                             Divider().overlay(DS.ColorToken.separator)
@@ -420,7 +420,7 @@ struct DiscoverView: View {
                         .padding(.vertical, 10)
                         .contentShape(Rectangle())
                         }
-                        .buttonStyle(PressableStyle())
+                        .buttonStyle(.plain)
                         .accessibilityLabel("\(item.name)，\(item.categoryZh)")
                         if index < mediaItems.count - 1 {
                             Divider()
@@ -472,7 +472,7 @@ struct DiscoverView: View {
             }
             .dsCard()
         }
-        .buttonStyle(PressableStyle())
+        .buttonStyle(.plain)
         .accessibilityLabel("为你推荐，引导静心，培养一种安顿自己的节奏，\(course.name)\(course.minutes)分钟")
     }
 
@@ -520,7 +520,7 @@ struct DiscoverView: View {
                                 .padding(.vertical, 10)
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(PressableStyle())
+                            .buttonStyle(.plain)
                             if index < matchedBooks.count - 1 {
                                 Divider().overlay(DS.ColorToken.separator)
                                     .padding(.leading, 50)
@@ -706,7 +706,7 @@ struct MoodDetailView: View {
                             .padding(.vertical, 10)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(PressableStyle())
+                        .buttonStyle(.plain)
                         if index < mood.schoolIDs.count - 1 {
                             Divider()
                                 .overlay(DS.ColorToken.separator)
