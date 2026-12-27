@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import AuthenticationServices
 
 /// 我的页：头像昵称 / 连卜·好运值·收藏统计 / 收藏列表 / 占卜记录 / 生日档案 / 设置。
@@ -6,7 +7,9 @@ import AuthenticationServices
 /// store.favorites + favoriteMeta 真显示；占卜记录接 /readings。
 struct ProfileView: View {
     @EnvironmentObject private var store: BubuStore
+    @ObservedObject private var notifications = NotificationManager.shared
     @State private var showLogin = false
+    @State private var showLogoutConfirm = false
     @State private var readings: [APIClient.ReadingRecord] = []
     @State private var readingsLoaded = false
     @State private var readingsFailed = false
@@ -119,6 +122,15 @@ struct ProfileView: View {
                 LoginView()
                     .environmentObject(store)
             }
+            .confirmationDialog("退出登录？", isPresented: $showLogoutConfirm,
+                                titleVisibility: .visible) {
+                Button("退出登录", role: .destructive) {
+                    store.logout()
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("本机上的连卜、好运、收藏、记录会清空，重新登录后从账号拉回来；计划进度、最近阅读、生日档案只存本机，清掉就没了。")
+            }
             .task {
                 store.syncRemote()
                 await loadReadings()
@@ -128,8 +140,10 @@ struct ProfileView: View {
                     store.syncRemote()
                     Task { await loadReadings() }
                 } else {
+                    // 退出后记录立即清空，界面回未登录态（其余数据 Store.logout 已清）。
                     readings = []
                     readingsLoaded = false
+                    readingsFailed = false
                 }
             }
         }
@@ -144,7 +158,7 @@ struct ProfileView: View {
                 .foregroundStyle(DS.ColorToken.onAccent)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                Text(store.nickname == "卜友" ? "Lang" : store.nickname)
+                Text(store.nickname)
                     .font(.system(size: 20, weight: .bold))
                 Text(store.checkedInToday ? "今天已卜，明天见" : "今天还没卜")
                     .font(DS.FontToken.sub)
@@ -453,11 +467,18 @@ struct ProfileView: View {
 
             rowDivider
 
-            settingRow(icon: "bell", title: "每日提醒", value: "早上 8:00")
+            NavigationLink {
+                NotificationSettingsView()
+            } label: {
+                settingRow(icon: "bell", title: "通知提醒",
+                           value: notifications.enabledCount == 0
+                               ? "未开启" : "已开 \(notifications.enabledCount) 项")
+            }
+            .buttonStyle(PressableStyle())
             rowDivider
             Button {
                 if store.isLoggedIn {
-                    store.logout()
+                    showLogoutConfirm = true
                 } else {
                     showLogin = true
                 }
@@ -467,7 +488,8 @@ struct ProfileView: View {
             }
             .buttonStyle(PressableStyle())
             rowDivider
-            settingRow(icon: "info.circle", title: "版本", value: "1.0.0 (5)")
+            settingRow(icon: "info.circle", title: "版本", value: versionText,
+                       showChevron: false)
         }
         .dsCard()
     }
@@ -486,7 +508,16 @@ struct ProfileView: View {
             .foregroundStyle(DS.ColorToken.textPrimary)
     }
 
-    private func settingRow(icon: String, title: String, value: String) -> some View {
+    /// 版本号读 Bundle（MARKETING_VERSION / CURRENT_PROJECT_VERSION），不写死。
+    private var versionText: String {
+        let info = Bundle.main.infoDictionary
+        let short = info?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+        let build = info?["CFBundleVersion"] as? String ?? "6"
+        return "\(short) (\(build))"
+    }
+
+    private func settingRow(icon: String, title: String, value: String,
+                            showChevron: Bool = true) -> some View {
         HStack(spacing: 14) {
             settingIcon(icon)
             Text(title)
@@ -496,14 +527,142 @@ struct ProfileView: View {
             Text(value)
                 .font(DS.FontToken.sub)
                 .foregroundStyle(DS.ColorToken.textSecondary)
-            Image(systemName: "chevron.right")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(DS.ColorToken.textSecondary.opacity(0.6))
+            if showChevron {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(DS.ColorToken.textSecondary.opacity(0.6))
+            }
         }
         .padding(.vertical, 11)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(title)，\(value)")
+    }
+}
+
+/// 通知提醒设置：每日一卜 / 计划 / 连卜断签三类本地提醒，
+/// 开关时申请系统权限，改时间立即重排（NotificationManager）。
+/// 主页铃铛和「我的 > 设置 > 通知提醒」都进这里。
+struct NotificationSettingsView: View {
+    @ObservedObject private var notifications = NotificationManager.shared
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: DS.Spacing.cardGap) {
+                Text("提醒只在这台手机上排，退出账号也不会关。")
+                    .font(DS.FontToken.sub)
+                    .foregroundStyle(DS.ColorToken.textSecondary)
+                    .riseIn(0)
+
+                if notifications.authorizationStatus == .denied {
+                    deniedCard.riseIn(1)
+                }
+
+                VStack(alignment: .leading, spacing: 0) {
+                    reminderRow(kind: .daily, icon: "sun.max",
+                                title: "每日一卜",
+                                subtitle: "每天早上提醒看新的一句")
+                    rowDivider
+                    reminderRow(kind: .plan, icon: "calendar",
+                                title: "计划提醒",
+                                subtitle: "每天提醒留几分钟给计划")
+                    rowDivider
+                    reminderRow(kind: .streak, icon: "bolt",
+                                title: "连卜断签提醒",
+                                subtitle: "晚间还没打卡时提醒，已打卡不打扰")
+                }
+                .dsCard()
+                .riseIn(2)
+            }
+            .padding(.horizontal, DS.Spacing.page)
+            .padding(.top, 8)
+            .padding(.bottom, 36)
+        }
+        .background(DS.ColorToken.background)
+        .navigationTitle("通知提醒")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            notifications.refreshAuthorizationStatus()
+        }
+    }
+
+    private var deniedCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("通知权限被关了")
+                .font(DS.FontToken.title)
+            Text("系统不让卜卜发提醒，开关打开也不会响。去系统设置里把通知打开。")
+                .font(DS.FontToken.sub)
+                .foregroundStyle(DS.ColorToken.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            } label: {
+                Text("去系统设置")
+                    .font(.system(size: 14, weight: .semibold))
+                    .padding(.horizontal, 18)
+                    .frame(height: 38)
+                    .background(Color.primary, in: Capsule())
+                    .foregroundStyle(DS.ColorToken.onAccent)
+            }
+            .buttonStyle(PressableStyle())
+            .accessibilityLabel("去系统设置打开通知权限")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .dsCard()
+    }
+
+    private var rowDivider: some View {
+        Divider()
+            .overlay(DS.ColorToken.separator)
+            .padding(.leading, 52)
+    }
+
+    private func reminderRow(kind: NotificationManager.Kind, icon: String,
+                             title: String, subtitle: String) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 14) {
+                Image(systemName: icon)
+                    .font(.system(size: 16))
+                    .frame(width: 38, height: 38)
+                    .background(Color.primary.opacity(0.05), in: Circle())
+                    .foregroundStyle(DS.ColorToken.textPrimary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(DS.FontToken.body)
+                        .foregroundStyle(DS.ColorToken.textPrimary)
+                    Text(subtitle)
+                        .font(DS.FontToken.caption)
+                        .foregroundStyle(DS.ColorToken.textSecondary)
+                }
+                Spacer(minLength: 0)
+                Toggle(title, isOn: Binding(
+                    get: { notifications.isEnabled(kind) },
+                    set: { notifications.setEnabled(kind, $0) }))
+                    .labelsHidden()
+                    .tint(DS.ColorToken.brandRed)
+                    .accessibilityLabel("\(title)开关")
+            }
+            .padding(.vertical, 11)
+
+            if notifications.isEnabled(kind) {
+                HStack(spacing: 14) {
+                    Spacer().frame(width: 38)
+                    Text("提醒时间")
+                        .font(DS.FontToken.sub)
+                        .foregroundStyle(DS.ColorToken.textSecondary)
+                    Spacer(minLength: 0)
+                    DatePicker("提醒时间", selection: Binding(
+                        get: { notifications.time(kind) },
+                        set: { notifications.setTime(kind, $0) }),
+                               displayedComponents: .hourAndMinute)
+                        .labelsHidden()
+                        .accessibilityLabel("\(title)提醒时间")
+                }
+                .padding(.bottom, 11)
+            }
+        }
     }
 }
 
@@ -567,8 +726,9 @@ struct ReadingRecordDetailView: View {
 }
 
 /// 登录页：邮箱验证码 + Apple 登录。token 存 Keychain（APIClient）。
-/// 注意：Sign in with Apple 需要 App ID 开启该 capability + entitlements，
-/// 后端 /auth/apple 验签待补；前端流程已接通。
+/// Sign in with Apple 的 entitlement 已写进 Bubu.entitlements；
+/// 上 TestFlight 前需在开发者后台给 App ID 开启该 capability（和推送一起），
+/// 否则手动签名 profile 不含该 entitlement，archive 会失败。
 struct LoginView: View {
     @EnvironmentObject private var store: BubuStore
     @Environment(\.dismiss) private var dismiss
