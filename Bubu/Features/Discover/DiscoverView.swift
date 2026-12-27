@@ -45,12 +45,31 @@ struct DiscoverView: View {
     @State private var battlesLoaded = false
     @State private var battlesFailed = false
     @State private var mediaItems: [APIClient.MediaItem] = []
+    @State private var books: [APIClient.RemoteBook] = []
+    @State private var booksLoaded = false
+    @State private var booksFailed = false
+    @State private var plansFailed = false
+    @State private var mediaFailed = false
+    @State private var debouncedQuery = ""
+    @State private var searchTask: Task<Void, Never>?
     private let filters = ["全部", "计划", "练功", "玩法"]
 
     private func loadRemote() async {
-        if let plans = try? await APIClient.shared.plans(), !plans.isEmpty {
-            remotePlans = plans
+        do {
+            let plans = try await APIClient.shared.plans()
+            if !plans.isEmpty { remotePlans = plans }
+            plansFailed = false
+        } catch {
+            plansFailed = remotePlans.isEmpty
         }
+        do {
+            let script = UserDefaults.standard.string(forKey: "reading.script") ?? "simp"
+            books = try await APIClient.shared.books(script: script)
+            booksFailed = false
+        } catch {
+            booksFailed = books.isEmpty
+        }
+        booksLoaded = true
         do {
             battles = try await APIClient.shared.battles()
             battlesFailed = false
@@ -58,16 +77,51 @@ struct DiscoverView: View {
             battlesFailed = battles.isEmpty
         }
         battlesLoaded = true
-        if let media = try? await APIClient.shared.media(), !media.isEmpty {
-            mediaItems = Array(media.prefix(3))
+        do {
+            let media = try await APIClient.shared.media()
+            if !media.isEmpty { mediaItems = Array(media.prefix(3)) }
+            mediaFailed = false
+        } catch {
+            mediaFailed = mediaItems.isEmpty
         }
     }
 
+    private var keyword: String {
+        debouncedQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
     private var matchedSchools: [School] {
-        guard !query.isEmpty else { return SeedData.schools }
+        guard !keyword.isEmpty else { return SeedData.schools }
         return SeedData.schools.filter {
-            $0.name.contains(query) || $0.tagline.contains(query) || $0.region.contains(query)
+            $0.name.contains(keyword) || $0.tagline.contains(keyword)
+                || $0.region.contains(keyword) || $0.inputHint.contains(keyword)
         }
+    }
+    private var matchedBooks: [APIClient.RemoteBook] {
+        guard !keyword.isEmpty else { return [] }
+        return Array(books.filter {
+            $0.title.contains(keyword)
+                || ($0.author ?? "").contains(keyword)
+                || ($0.intro ?? "").contains(keyword)
+                || $0.layer.contains(keyword)
+        }.prefix(20))
+    }
+    private var matchedPlans: [Plan] {
+        guard !keyword.isEmpty else { return [] }
+        return displayPlans.filter {
+            $0.title.contains(keyword) || $0.subtitle.contains(keyword)
+                || $0.daily.contains(keyword)
+        }
+    }
+    private var matchedCourses: [Course] {
+        guard !keyword.isEmpty else { return [] }
+        return SeedData.courses.filter {
+            $0.name.contains(keyword) || $0.category.contains(keyword)
+                || $0.intro.contains(keyword)
+        }
+    }
+    private var hasSearchResults: Bool {
+        !matchedSchools.isEmpty || !matchedBooks.isEmpty
+            || !matchedPlans.isEmpty || !matchedCourses.isEmpty
     }
 
     // 从今日页右上角放大镜 push 进来，用今日页的 NavigationStack，系统返回键回首页。
@@ -78,7 +132,7 @@ struct DiscoverView: View {
                         .font(DS.FontToken.pageTitle)
                         .riseIn(0)
 
-                    SearchField(text: $query, prompt: "搜经典、计划、流派")
+                    SearchField(text: $query, prompt: "搜经典、计划、流派、功课")
                         .riseIn(1)
 
                     HStack(spacing: 8) {
@@ -93,9 +147,11 @@ struct DiscoverView: View {
                     }
                     .riseIn(2)
 
-                    if query.isEmpty {
-                        moodSection.riseIn(3)
-                        schoolsEntryCard.riseIn(4)
+                    if keyword.isEmpty {
+                        if filter == "全部" || filter == "玩法" {
+                            moodSection.riseIn(3)
+                            schoolsEntryCard.riseIn(4)
+                        }
                         if filter == "全部" || filter == "计划" {
                             planTeaser.riseIn(5)
                         }
@@ -116,6 +172,15 @@ struct DiscoverView: View {
             .background(DS.ColorToken.background)
             .navigationBarTitleDisplayMode(.inline)
             .task { await loadRemote() }
+            .onChange(of: query) { _, newValue in
+                searchTask?.cancel()
+                searchTask = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 220_000_000)
+                    guard !Task.isCancelled else { return }
+                    debouncedQuery = newValue
+                }
+            }
+            .refreshable { await loadRemote() }
     }
 
     // MARK: 按状态找
@@ -191,6 +256,11 @@ struct DiscoverView: View {
     private var planTeaser: some View {
         VStack(alignment: .leading, spacing: 12) {
             SectionHeader(title: "热门计划")
+            if plansFailed {
+                Text("计划没拉到，先看本地计划，下拉可重试。")
+                    .font(DS.FontToken.caption)
+                    .foregroundStyle(DS.ColorToken.textSecondary)
+            }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
                     ForEach(displayPlans) { plan in
@@ -260,7 +330,7 @@ struct DiscoverView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(battles.enumerated()), id: \.element.id) { index, battle in
                         NavigationLink {
-                            ArenaView()
+                            ArenaView(focusBattleId: battle.id)
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(battle.question)
@@ -294,7 +364,11 @@ struct DiscoverView: View {
         }
         let total = battle.options.reduce(0) { $0 + battle.voteCount($1) }
         let optionsText = battle.options.joined(separator: " / ")
-        return total > 0 ? "\(optionsText) · \(total) 票" : optionsText
+        let base = total > 0 ? "\(optionsText) · \(total) 票" : optionsText
+        if let mine = battle.myChoice {
+            return "\(base) · 已站\(mine)"
+        }
+        return base
     }
 
     // MARK: 推荐卡（/media 真条目；拉不到保留静心课程入口，不造假）
@@ -302,13 +376,22 @@ struct DiscoverView: View {
     private var recommendCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             SectionHeader(title: "为你推荐")
-            if mediaItems.isEmpty {
+            if mediaFailed && mediaItems.isEmpty {
+                EmptyStateView(icon: "wifi.slash",
+                               title: "推荐没拉到",
+                               message: "网络不通或服务器开小差，稍后再试。",
+                               actionTitle: "重试") {
+                    Task { await loadRemote() }
+                }
+                .dsCard()
+            } else if mediaItems.isEmpty {
                 courseEntryCard
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(mediaItems.enumerated()), id: \.element.id) { index, item in
                         NavigationLink {
-                            CourseDetailView(course: courseForMedia(item))
+                            CourseDetailView(course: courseForMedia(item),
+                                             initialMediaId: item.id)
                         } label: {
                         HStack(spacing: 14) {
                             Image(systemName: item.kind == "video"
@@ -390,16 +473,101 @@ struct DiscoverView: View {
         .accessibilityLabel("为你推荐，引导静心，培养一种安顿自己的节奏，\(course.name)\(course.minutes)分钟")
     }
 
-    // MARK: 搜索结果
+    // MARK: 搜索结果（经典 / 计划 / 流派 / 功课真搜）
 
     private var searchResults: some View {
         VStack(alignment: .leading, spacing: DS.Spacing.cardGap) {
-            if matchedSchools.isEmpty {
+            if !booksLoaded {
+                LoadingView(message: "正在搜…").dsCard()
+            } else if !hasSearchResults {
                 EmptyStateView(icon: "magnifyingglass",
-                               title: "没找到这一派",
-                               message: "换个名字试试，比如「八字」「塔罗」。")
+                               title: "没找到",
+                               message: booksFailed
+                                   ? "书单没拉到，经典可能搜不全；换个词或下拉重试。"
+                                   : "换个名字试试，比如「道德经」「八字」「静心」。")
                     .dsCard()
             } else {
+                if !matchedBooks.isEmpty {
+                    VStack(alignment: .leading, spacing: 0) {
+                        SectionHeader(title: "经典").padding(.bottom, 2)
+                        ForEach(Array(matchedBooks.enumerated()), id: \.element.id) { index, book in
+                            NavigationLink {
+                                BookDetailView(book: book)
+                            } label: {
+                                HStack(spacing: 14) {
+                                    BookCoverView(title: book.title, coverID: book.id,
+                                                  width: 36, height: 48)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(book.title)
+                                            .font(.system(size: 15, weight: .semibold))
+                                            .foregroundStyle(DS.ColorToken.textPrimary)
+                                            .lineLimit(1)
+                                        Text([book.layer, book.author ?? ""]
+                                            .filter { !$0.isEmpty }
+                                            .joined(separator: " · "))
+                                            .font(DS.FontToken.caption)
+                                            .foregroundStyle(DS.ColorToken.textSecondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 0)
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(DS.ColorToken.textSecondary.opacity(0.6))
+                                }
+                                .padding(.vertical, 10)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(PressableStyle())
+                            if index < matchedBooks.count - 1 {
+                                Divider().overlay(DS.ColorToken.separator)
+                                    .padding(.leading, 50)
+                            }
+                        }
+                    }
+                    .dsCard()
+                }
+
+                if !matchedPlans.isEmpty {
+                    VStack(alignment: .leading, spacing: 0) {
+                        SectionHeader(title: "计划").padding(.bottom, 2)
+                        ForEach(Array(matchedPlans.enumerated()), id: \.element.id) { index, plan in
+                            NavigationLink {
+                                PlanDetailView(plan: plan)
+                            } label: {
+                                simpleRow(icon: "calendar", title: plan.title,
+                                          subtitle: "\(plan.days) 天 · \(plan.subtitle)")
+                            }
+                            .buttonStyle(PressableStyle())
+                            if index < matchedPlans.count - 1 {
+                                Divider().overlay(DS.ColorToken.separator)
+                                    .padding(.leading, 52)
+                            }
+                        }
+                    }
+                    .dsCard()
+                }
+
+                if !matchedCourses.isEmpty {
+                    VStack(alignment: .leading, spacing: 0) {
+                        SectionHeader(title: "功课").padding(.bottom, 2)
+                        ForEach(Array(matchedCourses.enumerated()), id: \.element.id) { index, course in
+                            NavigationLink {
+                                CourseDetailView(course: course)
+                            } label: {
+                                simpleRow(icon: "figure.mind.and.body",
+                                          title: course.name,
+                                          subtitle: "\(course.category) · \(course.minutes) 分钟")
+                            }
+                            .buttonStyle(PressableStyle())
+                            if index < matchedCourses.count - 1 {
+                                Divider().overlay(DS.ColorToken.separator)
+                                    .padding(.leading, 52)
+                            }
+                        }
+                    }
+                    .dsCard()
+                }
+
                 ForEach(SeedData.regions, id: \.self) { region in
                     let schools = matchedSchools.filter { $0.region == region }
                     if !schools.isEmpty {
@@ -425,6 +593,34 @@ struct DiscoverView: View {
                 }
             }
         }
+    }
+
+    private func simpleRow(icon: String, title: String, subtitle: String) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: icon)
+                .font(.system(size: 15))
+                .frame(width: 38, height: 38)
+                .background(Color.primary.opacity(0.05), in: Circle())
+                .foregroundStyle(DS.ColorToken.textPrimary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(DS.ColorToken.textPrimary)
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(DS.FontToken.caption)
+                    .foregroundStyle(DS.ColorToken.textSecondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(DS.ColorToken.textSecondary.opacity(0.6))
+        }
+        .padding(.vertical, 10)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title)，\(subtitle)")
     }
 
     private func schoolRow(_ school: School) -> some View {
@@ -476,6 +672,8 @@ struct MoodDetailView: View {
                     .foregroundStyle(DS.ColorToken.textSecondary)
                     .riseIn(1)
 
+                moodActions.riseIn(2)
+
                 VStack(alignment: .leading, spacing: 0) {
                     SectionHeader(title: "适合先试")
                         .padding(.bottom, 2)
@@ -514,7 +712,7 @@ struct MoodDetailView: View {
                     }
                 }
                 .dsCard()
-                .riseIn(2)
+                .riseIn(3)
             }
             .padding(.horizontal, DS.Spacing.page)
             .padding(.top, 8)
@@ -524,5 +722,62 @@ struct MoodDetailView: View {
         .navigationTitle(mood.name)
         .navigationBarTitleDisplayMode(.inline)
     }
-}
 
+    @ViewBuilder
+    private var moodActions: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SectionHeader(title: "直接去做").padding(.bottom, 2)
+            if mood.id == "anxious" {
+                if let course = SeedData.courses.first(where: { $0.id == "breath478" }) {
+                    NavigationLink { CourseDetailView(course: course) } label: {
+                        moodActionRow("478呼吸", "先把呼吸放慢，5 分钟")
+                    }.buttonStyle(PressableStyle())
+                }
+            } else if mood.id == "insomnia" {
+                if let plan = PlanData.plans.first(where: { $0.id == "sleep7" }) {
+                    NavigationLink { PlanDetailView(plan: plan) } label: {
+                        moodActionRow("7天睡个好觉", "睡前放松计划")
+                    }.buttonStyle(PressableStyle())
+                }
+                Divider().overlay(DS.ColorToken.separator).padding(.leading, 16)
+                if let book = SeedData.books.first(where: { $0.id == "xinjing" }) {
+                    NavigationLink { BookDetailView(book: book) } label: {
+                        moodActionRow("读心经", "二百六十字，照见五蕴皆空")
+                    }.buttonStyle(PressableStyle())
+                }
+            } else if mood.id == "love" {
+                NavigationLink { CompatibilityView() } label: {
+                    moodActionRow("朋友合盘", "填对方生日看你俩状态")
+                }.buttonStyle(PressableStyle())
+            } else if mood.id == "money" {
+                if let plan = PlanData.plans.first(where: { $0.id == "zhuanyun7" }) {
+                    NavigationLink { PlanDetailView(plan: plan) } label: {
+                        moodActionRow("7天转运", "每日一卜 + 一件小事")
+                    }.buttonStyle(PressableStyle())
+                }
+            }
+        }
+        .dsCard()
+    }
+
+    private func moodActionRow(_ title: String, _ subtitle: String) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(DS.ColorToken.textPrimary)
+                Text(subtitle)
+                    .font(DS.FontToken.caption)
+                    .foregroundStyle(DS.ColorToken.textSecondary)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(DS.ColorToken.textSecondary.opacity(0.6))
+        }
+        .padding(.vertical, 11)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title)，\(subtitle)")
+    }
+}
