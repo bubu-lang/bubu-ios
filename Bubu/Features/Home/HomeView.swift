@@ -109,7 +109,12 @@ struct HomeView: View {
     // build 10/11 在同一视图上挂 4 个 navigationDestination(isPresented:)
     // 在 iOS 26 上互相冲突，三个入口点了不跳；path 是官方推荐写法。
     @State private var path = NavigationPath()
-    enum Route: Hashable { case notifications, search, streak, dailyChapter }
+    enum Route: Hashable { case dailyChapter }
+    // build 13（按用户截图）：连卜=底部半屏弹窗；通知/搜索=完整页面
+    // （fullScreenCover 全屏呈现，保证能点开，视觉是页面带返回）。
+    @State private var showStreak = false
+    @State private var activePage: HomePage?
+    enum HomePage: String, Identifiable { case notifications, search; var id: String { rawValue } }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// 问候：未登录（或还没设昵称）只说「下午好」，登录后带真昵称。
@@ -151,9 +156,6 @@ struct HomeView: View {
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: Route.self) { route in
                 switch route {
-                case .notifications: NotificationCenterView()
-                case .search: SearchView()
-                case .streak: StreakDetailView()
                 case .dailyChapter:
                     if let bookId = viewModel.dailyBookId,
                        let chapterId = viewModel.dailyChapterId {
@@ -167,6 +169,37 @@ struct HomeView: View {
             .sheet(isPresented: $showLogin) {
                 LoginView()
                     .environmentObject(store)
+            }
+            .sheet(isPresented: $showStreak) {
+                StreakDetailView()
+                    .environmentObject(store)
+                    .presentationDetents([.fraction(0.78), .large])
+                    .presentationDragIndicator(.visible)
+            }
+            .fullScreenCover(item: $activePage) { page in
+                NavigationStack {
+                    Group {
+                        switch page {
+                        case .notifications: NotificationCenterView()
+                        case .search: SearchView()
+                        }
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button {
+                                activePage = nil
+                            } label: {
+                                HStack(spacing: 2) {
+                                    Image(systemName: "chevron.left")
+                                        .font(.system(size: 15, weight: .semibold))
+                                    Text("今日").font(.system(size: 16))
+                                }
+                            }
+                            .accessibilityLabel("返回今日")
+                        }
+                    }
+                }
+                .environmentObject(store)
             }
             .overlay(alignment: .bottom) {
                 if showCopiedToast {
@@ -260,7 +293,7 @@ struct HomeView: View {
                     if !store.checkedInToday {
                         withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) { store.checkIn() }
                     }
-                    path.append(Route.streak)
+                    showStreak = true
                 } label: {
                     HStack(spacing: 3) {
                         Image(systemName: "bolt.fill")
@@ -297,10 +330,10 @@ struct HomeView: View {
 
             // 铃铛：登录进通知中心，未登录弹登录。
             if store.isLoggedIn {
-                NavigationLink(value: Route.notifications) {
+                Button { activePage = .notifications } label: {
                     bellIcon
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressableStyle())
                 .padding(.leading, 4)
                 .accessibilityLabel("通知中心")
             } else {
@@ -314,14 +347,14 @@ struct HomeView: View {
                 .accessibilityLabel("通知中心，登录后查看")
             }
 
-            NavigationLink(value: Route.search) {
+            Button { activePage = .search } label: {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 20))
                     .foregroundStyle(DS.ColorToken.textPrimary)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressableStyle())
             .padding(.leading, 4)
             .accessibilityLabel("搜索")
         }
@@ -1990,50 +2023,156 @@ struct CompatRecordsView: View {
 }
 
 
-/// 连卜详情：真数据（Store.checkinDays 来自后端 /me checkinDates）。
+/// 连卜弹窗（底部半屏，参考续航窗）：大标题、连卜/累计卡、本周日历、分享。
+/// 真数据：Store.checkinDays 来自后端 /me checkinDates；最佳连卜由打卡日算。
 struct StreakDetailView: View {
     @EnvironmentObject private var store: BubuStore
+
+    private var bestStreak: Int {
+        let days = store.checkinDays.sorted()
+        var best = 0, run = 0
+        var prev: Date?
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"; f.locale = Locale(identifier: "en_US_POSIX")
+        for key in days {
+            guard let date = f.date(from: key) else { continue }
+            if let prev, Calendar.current.date(byAdding: .day, value: 1, to: prev) == date {
+                run += 1
+            } else {
+                run = 1
+            }
+            best = max(best, run)
+            prev = date
+        }
+        return max(best, store.streak)
+    }
+
+    private var thisYearCount: Int {
+        let year = Calendar.current.component(.year, from: Date())
+        return store.checkinDays.filter { $0.hasPrefix("\(year)-") }.count
+    }
+
+    /// 本周周日到周六。
+    private var weekDays: [Date] {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        let weekday = cal.component(.weekday, from: today) // 1=周日
+        let sunday = cal.date(byAdding: .day, value: -(weekday - 1), to: today)!
+        return (0..<7).map { cal.date(byAdding: .day, value: $0, to: sunday)! }
+    }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(spacing: 8) {
-                    Image(systemName: "bolt.fill").foregroundStyle(DS.ColorToken.brandRed)
-                    Text("连卜 \(store.streak) 天").font(.system(size: 26, weight: .bold))
+            VStack(alignment: .leading, spacing: 20) {
+                HStack {
+                    Spacer()
+                    ShareLink(item: "【卜卜】我已连卜 \(store.streak) 天，累计 \(store.checkinDays.count) 天。") {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 17))
+                            .foregroundStyle(DS.ColorToken.textPrimary)
+                            .frame(width: 44, height: 44)
+                            .background(Color.primary.opacity(0.06), in: Circle())
+                    }
+                    .accessibilityLabel("分享连卜")
                 }
-                Text(store.checkedInToday ? "今天已卜，明天见。" : "今天还没卜，点下面打卡。")
+
+                Text("连卜，帮你养成\n每天卜一下的习惯。")
+                    .font(.system(size: 30, weight: .bold))
+                    .foregroundStyle(DS.ColorToken.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: 12) {
+                    statCard(title: "连卜天数", value: store.streak,
+                             icon: "bolt.fill", footer: "最佳：\(bestStreak)")
+                    statCard(title: "累计天数", value: store.checkinDays.count,
+                             icon: "calendar", footer: "今年：\(thisYearCount) 天")
+                }
+
+                Text(store.checkedInToday
+                     ? "今天已卜，明天见。"
+                     : "今天还没卜，点下面打卡。")
+                    .font(DS.FontToken.sub)
                     .foregroundStyle(DS.ColorToken.textSecondary)
+
                 if !store.checkedInToday {
                     Button("今日打卡") { store.checkIn() }
                         .font(.system(size: 16, weight: .semibold))
                         .frame(maxWidth: .infinity).frame(height: 48)
-                        .background(DS.ColorToken.brandRed, in: RoundedRectangle(cornerRadius: 14))
+                        .background(DS.ColorToken.brandRed,
+                                    in: RoundedRectangle(cornerRadius: 14))
                         .foregroundStyle(.white)
                 }
-                Text("最近 7 天").font(.system(size: 17, weight: .bold)).padding(.top, 8)
-                HStack(spacing: 10) {
-                    ForEach(0..<7, id: \.self) { offset in
-                        let day = Calendar.current.date(byAdding: .day, value: offset - 6, to: Date())!
-                        let done = store.checkinDays.contains(Self.key(day))
-                        VStack(spacing: 6) {
-                            Text(Self.weekday(day)).font(.system(size: 12)).foregroundStyle(DS.ColorToken.textSecondary)
-                            Image(systemName: done ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(done ? DS.ColorToken.brandRed : DS.ColorToken.textSecondary)
-                            Text("\(Calendar.current.component(.day, from: day))").font(.system(size: 13))
-                        }.frame(maxWidth: .infinity)
-                    }
-                }
-                Text("累计打卡 \(store.checkinDays.count) 天").foregroundStyle(DS.ColorToken.textSecondary)
-            }.padding(20)
+
+                weekCalendar
+                    .padding(.top, 4)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+            .padding(.bottom, 28)
         }
         .background(DS.ColorToken.background)
-        .navigationTitle("连卜")
-        .navigationBarTitleDisplayMode(.inline)
     }
+
+    private func statCard(title: String, value: Int, icon: String, footer: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.system(size: 15))
+                .foregroundStyle(DS.ColorToken.textSecondary)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("\(value)")
+                    .font(.system(size: 34, weight: .bold))
+                    .foregroundStyle(DS.ColorToken.textPrimary)
+                Image(systemName: icon)
+                    .font(.system(size: 18))
+                    .foregroundStyle(DS.ColorToken.brandRed)
+            }
+            Text(footer)
+                .font(.system(size: 13))
+                .foregroundStyle(DS.ColorToken.textSecondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(Color.primary.opacity(0.04),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(DS.ColorToken.separator, lineWidth: 1)
+        )
+    }
+
+    private var weekCalendar: some View {
+        let cal = Calendar.current
+        return VStack(spacing: 10) {
+            HStack(spacing: 0) {
+                ForEach(["周日", "周一", "周二", "周三", "周四", "周五", "周六"], id: \.self) { name in
+                    Text(name)
+                        .font(.system(size: 13))
+                        .foregroundStyle(DS.ColorToken.textSecondary)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            HStack(spacing: 0) {
+                ForEach(weekDays, id: \.self) { day in
+                    let isToday = cal.isDateInToday(day)
+                    let done = store.checkinDays.contains(Self.key(day))
+                    Text("\(cal.component(.day, from: day))")
+                        .font(.system(size: 15, weight: isToday ? .bold : .regular))
+                        .foregroundStyle(isToday ? .white
+                                         : done ? DS.ColorToken.brandRed
+                                         : DS.ColorToken.textSecondary)
+                        .frame(width: 36, height: 36)
+                        .background(isToday ? DS.ColorToken.brandRed : Color.clear,
+                                    in: Circle())
+                        .frame(maxWidth: .infinity)
+                        .accessibilityLabel("\(cal.component(.day, from: day))日\(isToday ? "，今天" : "")\(done ? "，已打卡" : "")")
+                }
+            }
+        }
+    }
+
     static func key(_ d: Date) -> String {
-        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; f.locale = Locale(identifier: "en_US_POSIX")
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
+        f.locale = Locale(identifier: "en_US_POSIX")
         return f.string(from: d)
-    }
-    static func weekday(_ d: Date) -> String {
-        ["日","一","二","三","四","五","六"][Calendar.current.component(.weekday, from: d) - 1]
     }
 }
