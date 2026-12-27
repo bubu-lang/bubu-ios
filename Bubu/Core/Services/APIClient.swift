@@ -208,7 +208,9 @@ struct APIClient {
                     throw APIError.server(status: http.statusCode, message: message)
                 }
                 do {
-                    return try JSONDecoder().decode(T.self, from: data)
+                    // 204/空 body 的成功响应按 {} 解（FlexibleOkResponse 可接）。
+                    let payload = data.isEmpty ? Data("{}".utf8) : data
+                    return try JSONDecoder().decode(T.self, from: payload)
                 } catch {
                     throw APIError.decoding
                 }
@@ -1016,9 +1018,10 @@ struct APIClient {
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             id = APIClient.flexibleString(c, [.id])
-            partnerName = (try? c.decodeIfPresent(String.self, forKey: .partnerName)) ?? nil
-                ?? ((try? c.decodeIfPresent(String.self, forKey: .partnerNameSnake)) ?? nil)
-                ?? ((try? c.decodeIfPresent(String.self, forKey: .name)) ?? nil)
+            let pn1: String? = (try? c.decodeIfPresent(String.self, forKey: .partnerName)) ?? nil
+            let pn2: String? = (try? c.decodeIfPresent(String.self, forKey: .partnerNameSnake)) ?? nil
+            let pn3: String? = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? nil
+            partnerName = pn1 ?? pn2 ?? pn3
             interpretation = (try? c.decodeIfPresent(String.self, forKey: .interpretation)) ?? nil
             if let epoch = (try? c.decodeIfPresent(Double.self, forKey: .createdAt)) ?? nil
                 ?? ((try? c.decodeIfPresent(Double.self, forKey: .createdAtSnake)) ?? nil) {
@@ -1208,6 +1211,94 @@ struct APIClient {
         var allowed = CharacterSet.urlPathAllowed
         allowed.remove(charactersIn: "/")
         return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+    }
+
+    // MARK: 注销 / 拉黑举报 / 意见反馈（build 9）
+    //
+    // 后端契约（与后端并行实现，按此写）：
+    // - DELETE /me 注销账号（删全部数据）
+    // - POST /users/:id/block、DELETE /users/:id/block、GET /blocks
+    // - POST /users/:id/report {reason}
+    // - POST /feedback {content, contact?, appVersion}（未登录可反馈）
+    // - 隐私政策 / 用户协议是网页：/privacy、/terms（Safari 打开，不走这里）
+
+    /// 已拉黑一条（GET /blocks）。外壳与字段名容错：
+    /// {blocks:[…]} / {blocked:[…]} / {users:[…]}，userId / id 都认。
+    struct BlockedUser: Decodable, Identifiable, Hashable {
+        let userId: String
+        let nickname: String?
+        let avatarUrl: String?
+        var id: String { userId }
+
+        enum CodingKeys: String, CodingKey {
+            case userId, id, nickname, avatarUrl
+            case userIdSnake = "user_id"
+            case avatarUrlSnake = "avatar_url"
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            userId = APIClient.flexibleString(c, [.userId, .userIdSnake, .id])
+            nickname = try c.decodeIfPresent(String.self, forKey: .nickname)
+            avatarUrl = try c.decodeIfPresent(String.self, forKey: .avatarUrl)
+                ?? c.decodeIfPresent(String.self, forKey: .avatarUrlSnake)
+        }
+    }
+    struct BlocksResponse: Decodable {
+        let blocks: [BlockedUser]
+        enum CodingKeys: String, CodingKey { case blocks, blocked, users }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            blocks = (try? c.decodeIfPresent([BlockedUser].self, forKey: .blocks)) ?? nil
+                ?? ((try? c.decodeIfPresent([BlockedUser].self, forKey: .blocked)) ?? nil)
+                ?? ((try? c.decodeIfPresent([BlockedUser].self, forKey: .users)) ?? nil)
+                ?? []
+        }
+    }
+
+    /// 注销账号（DELETE /me）：后端删全部数据。成功后调用方复用
+    /// Store.logout() 做本地全清回未登录。
+    func deleteAccount() async throws {
+        let _: FlexibleOkResponse = try await request(
+            "me", method: "DELETE", auth: true)
+    }
+
+    func blockUser(id: String) async throws {
+        let _: FlexibleOkResponse = try await request(
+            "users/\(pathValue(id))/block", method: "POST", body: [:], auth: true)
+    }
+
+    func unblockUser(id: String) async throws {
+        let _: FlexibleOkResponse = try await request(
+            "users/\(pathValue(id))/block", method: "DELETE", auth: true)
+    }
+
+    func reportUser(id: String, reason: String) async throws {
+        let _: FlexibleOkResponse = try await request(
+            "users/\(pathValue(id))/report", method: "POST",
+            body: ["reason": reason], auth: true)
+    }
+
+    func blocks() async throws -> [BlockedUser] {
+        let r: BlocksResponse = try await request("blocks", auth: true)
+        return r.blocks
+    }
+
+    /// 意见反馈：未登录也能交；登录态带上 token 方便后端关联账号。
+    func submitFeedback(content: String, contact: String?) async throws {
+        var body: [String: Any] = ["content": content,
+                                   "appVersion": Self.appVersion]
+        if let contact, !contact.isEmpty { body["contact"] = contact }
+        let _: FlexibleOkResponse = try await request(
+            "feedback", method: "POST", body: body, auth: isLoggedIn)
+    }
+
+    /// "1.0.0 (9)" 式版本号，读 Bundle，不写死。
+    static var appVersion: String {
+        let info = Bundle.main.infoDictionary
+        let short = info?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+        let build = info?["CFBundleVersion"] as? String ?? "9"
+        return "\(short) (\(build))"
     }
 
     func logout() { Keychain.token = nil }
