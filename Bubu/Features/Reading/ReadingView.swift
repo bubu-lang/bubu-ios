@@ -206,6 +206,7 @@ struct BookCoverView: View {
 
 struct ReadingView: View {
     @EnvironmentObject private var store: BubuStore
+    @Environment(\.colorScheme) private var colorScheme
     @StateObject private var viewModel = ReadingViewModel()
 
     var body: some View {
@@ -617,31 +618,40 @@ struct BookDetailView: View {
 /// 阅读页（build 7 精修，参考 YouVersion）：
 /// 字号/行距/背景（白·米黄·夜间）设置持久化，目录抽屉，上一章/下一章，
 /// 进度百分比，点按上下半屏翻页，选中文字高亮（UITextView 桥接），
-/// 笔记/感想，分享卡片图，书签。远程章节拉后端原文并同步高亮/笔记/书签；
-/// 本地 Seed 章节不拉接口，登录后高亮/笔记/书签存本机 UserDefaults。
-/// 未登录只读：点喜欢（爱心=收藏）/高亮/笔记/书签弹登录，不本地保存，
+/// 笔记/感想，分享卡片图。远程章节拉后端原文并同步高亮/笔记；
+/// 本地 Seed 章节不拉接口，登录后高亮/笔记存本机 UserDefaults。
+/// 未登录只读：点喜欢（只有爱心）/高亮/笔记弹登录，不本地保存，
 /// 也不记录最近阅读。喜欢同步后端并写 favoriteMeta 供离线展示。
 
 // MARK: - 阅读主题与高亮色
 
 enum ReadingTheme: String, CaseIterable {
+    /// 跟随系统（默认）：系统深色用夜间，浅色用白。
+    case system
     case white
     case sepia
     case night
 
     var title: String {
         switch self {
+        case .system: return "跟随系统"
         case .white: return "白"
         case .sepia: return "米黄"
         case .night: return "夜间"
         }
     }
 
+    /// 把「跟随系统」按当前系统深/浅解析成具体主题；
+    /// 其余三档原样。阅读页所有颜色都走解析后的主题。
+    func resolved(dark: Bool) -> ReadingTheme {
+        self == .system ? (dark ? .night : .white) : self
+    }
+
     var isNight: Bool { self == .night }
 
     var background: Color {
         switch self {
-        case .white: return .white
+        case .system, .white: return .white
         case .sepia: return Color(red: 0.965, green: 0.929, blue: 0.847)
         case .night: return Color(red: 0.07, green: 0.07, blue: 0.08)
         }
@@ -650,7 +660,7 @@ enum ReadingTheme: String, CaseIterable {
     /// 卡片 / 按钮底（比页面底略深或略浅一档）。
     var surface: Color {
         switch self {
-        case .white: return Color.black.opacity(0.045)
+        case .system, .white: return Color.black.opacity(0.045)
         case .sepia: return Color(red: 0.99, green: 0.973, blue: 0.91)
         case .night: return Color(red: 0.135, green: 0.135, blue: 0.145)
         }
@@ -658,7 +668,7 @@ enum ReadingTheme: String, CaseIterable {
 
     var text: Color {
         switch self {
-        case .white: return Color(red: 0.09, green: 0.09, blue: 0.09)
+        case .system, .white: return Color(red: 0.09, green: 0.09, blue: 0.09)
         case .sepia: return Color(red: 0.23, green: 0.18, blue: 0.12)
         case .night: return Color(red: 0.85, green: 0.82, blue: 0.76)
         }
@@ -666,7 +676,7 @@ enum ReadingTheme: String, CaseIterable {
 
     var secondaryText: Color {
         switch self {
-        case .white: return Color(red: 0.45, green: 0.45, blue: 0.47)
+        case .system, .white: return Color(red: 0.45, green: 0.45, blue: 0.47)
         case .sepia: return Color(red: 0.48, green: 0.41, blue: 0.30)
         case .night: return Color(red: 0.56, green: 0.54, blue: 0.50)
         }
@@ -674,7 +684,7 @@ enum ReadingTheme: String, CaseIterable {
 
     var separator: Color {
         switch self {
-        case .white: return Color.black.opacity(0.08)
+        case .system, .white: return Color.black.opacity(0.08)
         case .sepia: return Color(red: 0.45, green: 0.36, blue: 0.22).opacity(0.18)
         case .night: return Color.white.opacity(0.10)
         }
@@ -682,7 +692,7 @@ enum ReadingTheme: String, CaseIterable {
 
     var uiBackground: UIColor {
         switch self {
-        case .white: return .white
+        case .system, .white: return .white
         case .sepia: return UIColor(red: 0.965, green: 0.929, blue: 0.847, alpha: 1)
         case .night: return UIColor(red: 0.07, green: 0.07, blue: 0.08, alpha: 1)
         }
@@ -690,7 +700,7 @@ enum ReadingTheme: String, CaseIterable {
 
     var uiSecondaryText: UIColor {
         switch self {
-        case .white: return UIColor(red: 0.45, green: 0.45, blue: 0.47, alpha: 1)
+        case .system, .white: return UIColor(red: 0.45, green: 0.45, blue: 0.47, alpha: 1)
         case .sepia: return UIColor(red: 0.48, green: 0.41, blue: 0.30, alpha: 1)
         case .night: return UIColor(red: 0.56, green: 0.54, blue: 0.50, alpha: 1)
         }
@@ -699,7 +709,7 @@ enum ReadingTheme: String, CaseIterable {
     /// UITextView 正文色（与 text 对应）。
     var uiText: UIColor {
         switch self {
-        case .white: return UIColor(red: 0.09, green: 0.09, blue: 0.09, alpha: 1)
+        case .system, .white: return UIColor(red: 0.09, green: 0.09, blue: 0.09, alpha: 1)
         case .sepia: return UIColor(red: 0.23, green: 0.18, blue: 0.12, alpha: 1)
         case .night: return UIColor(red: 0.85, green: 0.82, blue: 0.76, alpha: 1)
         }
@@ -710,6 +720,9 @@ private struct HighlightColorOption: Identifiable {
     let name: String
     let uiColor: UIColor
     let color: Color
+    /// 夜间底色：压暗饱和度，配浅色字不刺眼。
+    let nightUIColor: UIColor
+    var nightColor: Color { Color(uiColor: nightUIColor) }
     var id: String { name }
 }
 
@@ -718,27 +731,33 @@ private enum HighlightPalette {
         HighlightColorOption(
             name: "yellow",
             uiColor: UIColor(red: 1.0, green: 0.914, blue: 0.643, alpha: 1),
-            color: Color(red: 1.0, green: 0.914, blue: 0.643)),
+            color: Color(red: 1.0, green: 0.914, blue: 0.643),
+            nightUIColor: UIColor(red: 0.45, green: 0.36, blue: 0.10, alpha: 1)),
         HighlightColorOption(
             name: "green",
             uiColor: UIColor(red: 0.80, green: 0.92, blue: 0.75, alpha: 1),
-            color: Color(red: 0.80, green: 0.92, blue: 0.75)),
+            color: Color(red: 0.80, green: 0.92, blue: 0.75),
+            nightUIColor: UIColor(red: 0.16, green: 0.34, blue: 0.18, alpha: 1)),
         HighlightColorOption(
             name: "pink",
             uiColor: UIColor(red: 0.98, green: 0.83, blue: 0.88, alpha: 1),
-            color: Color(red: 0.98, green: 0.83, blue: 0.88)),
+            color: Color(red: 0.98, green: 0.83, blue: 0.88),
+            nightUIColor: UIColor(red: 0.42, green: 0.18, blue: 0.24, alpha: 1)),
         HighlightColorOption(
             name: "blue",
             uiColor: UIColor(red: 0.78, green: 0.89, blue: 0.96, alpha: 1),
-            color: Color(red: 0.78, green: 0.89, blue: 0.96)),
+            color: Color(red: 0.78, green: 0.89, blue: 0.96),
+            nightUIColor: UIColor(red: 0.14, green: 0.26, blue: 0.42, alpha: 1)),
     ]
 
-    static func uiColor(for name: String) -> UIColor {
-        options.first { $0.name == name }?.uiColor ?? options[0].uiColor
+    static func uiColor(for name: String, night: Bool = false) -> UIColor {
+        let option = options.first { $0.name == name } ?? options[0]
+        return night ? option.nightUIColor : option.uiColor
     }
 
-    static func color(for name: String) -> Color {
-        options.first { $0.name == name }?.color ?? options[0].color
+    static func color(for name: String, night: Bool = false) -> Color {
+        let option = options.first { $0.name == name } ?? options[0]
+        return night ? option.nightColor : option.color
     }
 }
 
@@ -773,21 +792,16 @@ private struct TocItem: Identifiable, Equatable {
     let title: String
 }
 
-/// 本地 Seed 章节的高亮/笔记/书签存本机（远程章节走后端，不进这里）；
+/// 本地 Seed 章节的高亮/笔记存本机（远程章节走后端，不进这里）；
 /// 只在登录后读写，未登录不落盘也不展示。
 private enum ReadingLocalStore {
     private static let highlightsKey = "reading.localHighlights"
     private static let notesKey = "reading.localNotes"
-    private static let bookmarksKey = "reading.localBookmarks"
 
     static func loadHighlights() -> [HighlightItem] { load(highlightsKey) ?? [] }
     static func saveHighlights(_ items: [HighlightItem]) { save(items, highlightsKey) }
     static func loadNotes() -> [NoteItem] { load(notesKey) ?? [] }
     static func saveNotes(_ items: [NoteItem]) { save(items, notesKey) }
-    /// bookId -> 已书签 chapterId 列表。
-    static func loadBookmarks() -> [String: [String]] { load(bookmarksKey) ?? [:] }
-    static func saveBookmarks(_ value: [String: [String]]) { save(value, bookmarksKey) }
-
     private static func load<T: Decodable>(_ key: String) -> T? {
         guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
         return try? JSONDecoder().decode(T.self, from: data)
@@ -825,7 +839,7 @@ final class SpeechController: NSObject, ObservableObject, AVSpeechSynthesizerDel
     }
 }
 
-/// 原文 / 白话 / 对照（build 9）：对照 = 原文 + 白话附在后面（原有样子）；
+/// 原文 / 白话 / 对照：对照 = 逐段交替（一段原文紧跟它对应的白话，build 11）；
 /// 白话模式只显示白话，高亮锚点基于原文，故白话下禁用选字高亮，
 /// 切回原文/对照高亮原样恢复。
 private enum ReadingTextMode: String, CaseIterable {
@@ -852,10 +866,13 @@ struct ChapterView: View {
     // 阅读设置（UserDefaults 持久化，跨书跨章共用）
     @AppStorage("reading.fontSize") private var fontSize: Double = 19
     @AppStorage("reading.lineSpacing") private var lineSpacing: Double = 10
-    @AppStorage("reading.theme") private var themeRaw: String = ReadingTheme.white.rawValue
+    /// 默认跟随系统（build 11）：系统深色阅读页自动夜间。
+    @AppStorage("reading.theme") private var themeRaw: String = ReadingTheme.system.rawValue
+    /// 旧版默认白底迁移标记：老用户没改过背景（存的是 white）一次性切到跟随系统。
+    @AppStorage("reading.themeSystemMigrated") private var themeMigrated = false
     /// 简/繁：simp 简体（默认，后端 OpenCC 转换）/ trad 繁体原文。
     @AppStorage("reading.script") private var scriptRaw: String = "simp"
-    /// 原文/白话/对照，默认对照（保持原有「原文+白话段」样子）。
+    /// 原文/白话/对照，默认对照（逐段交替）。
     @AppStorage("reading.textMode") private var textModeRaw: String = ReadingTextMode.both.rawValue
 
     @State private var original: String?
@@ -870,9 +887,6 @@ struct ChapterView: View {
 
     @State private var highlights: [HighlightItem] = []
     @State private var notes: [NoteItem] = []
-    @State private var bookmarkedChapterIds: Set<String> = []
-    /// chapterId -> 后端书签 id（DELETE 时一并带上，拉不到时为空）。
-    @State private var bookmarkIds: [String: String] = [:]
 
     @State private var selectedQuote: String?
     /// 选区在整章原文中的 UTF-16 范围（高亮锚点）。
@@ -891,12 +905,11 @@ struct ChapterView: View {
     @State private var scrollCommand: (token: Int, fraction: Double) = (0, 0)
     /// 高亮/笔记列表点条目 -> 正文定位指令。
     @State private var jumpCommand: (token: Int, quote: String) = (0, "")
-    /// 未登录时暂存的高亮/笔记/书签意图，登录成功后自动续上。
+    /// 未登录时暂存的高亮/笔记意图，登录成功后自动续上。
     @State private var pendingQuote: String?
     @State private var pendingRange: NSRange?
     @State private var pendingColor = "yellow"
     @State private var pendingNoteSave = false
-    @State private var pendingBookmark = false
 
     @State private var showSettings = false
     @State private var showToc = false
@@ -949,7 +962,10 @@ struct ChapterView: View {
     }
 
     private var isLocal: Bool { !localChapters.isEmpty }
-    private var theme: ReadingTheme { ReadingTheme(rawValue: themeRaw) ?? .white }
+    private var theme: ReadingTheme {
+        (ReadingTheme(rawValue: themeRaw) ?? .system)
+            .resolved(dark: colorScheme == .dark)
+    }
     private var originalText: String { original ?? "" }
     /// 本章有没有白话。没有就不给假开关，显示「白话生成中」。
     private var hasPlain: Bool {
@@ -966,9 +982,6 @@ struct ChapterView: View {
     private var isLiked: Bool {
         store.isLoggedIn && !resolvedChapterId.isEmpty
             && store.favorites.contains(resolvedChapterId)
-    }
-    private var isBookmarked: Bool {
-        !resolvedChapterId.isEmpty && bookmarkedChapterIds.contains(resolvedChapterId)
     }
 
     private var tocItems: [TocItem] {
@@ -1087,12 +1100,164 @@ struct ChapterView: View {
         return nil
     }
 
+    /// 显示文本 + 原文段映射：对照模式逐段交替后，显示偏移 ≠ 原文偏移，
+    /// 选区/高亮点按靠 segments 把显示范围换回原文范围（锚点不变）。
+    struct ReadingDisplay {
+        let text: NSAttributedString
+        /// (原文范围, 显示范围)，只含原文段，按显示顺序。
+        let segments: [(original: NSRange, display: NSRange)]
+    }
+
+    /// 原文分段：按换行切段，保留每段在原文中的 UTF-16 范围（跳过空段）。
+    private func originalParagraphs() -> [NSRange] {
+        let ns = originalText as NSString
+        var ranges: [NSRange] = []
+        var start = 0
+        while start <= ns.length {
+            let rest = NSRange(location: start, length: ns.length - start)
+            let newline = ns.range(of: "\n", options: [], range: rest)
+            let end = newline.location == NSNotFound ? ns.length : newline.location
+            let range = NSRange(location: start, length: end - start)
+            if !ns.substring(with: range)
+                .trimmingCharacters(in: .whitespaces).isEmpty {
+                ranges.append(range)
+            }
+            if newline.location == NSNotFound { break }
+            start = newline.location + 1
+        }
+        return ranges.isEmpty && ns.length > 0
+            ? [NSRange(location: 0, length: ns.length)] : ranges
+    }
+
+    /// 白话分段：优先空行分段，没有空行退回单换行。
+    private func plainParagraphs() -> [String] {
+        guard let plain else { return [] }
+        let byBlank = plain.components(separatedBy: "\n\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if byBlank.count > 1 { return byBlank }
+        return plain.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    /// 把一段原文范围在句末标点处近中点切两半（段数对齐用）；切不动返回 nil。
+    private func splitOriginalRange(_ range: NSRange) -> (NSRange, NSRange)? {
+        let ns = originalText as NSString
+        let text = ns.substring(with: range) as NSString
+        let terminators: Set<unichar> = [0x3002, 0xFF01, 0xFF1F, 0xFF1B, 0x2026]
+        var best: Int?
+        for i in 0..<text.length where terminators.contains(text.character(at: i)) {
+            let cut = i + 1
+            guard cut > 8, cut < text.length - 8 else { continue }
+            if best == nil
+                || abs(cut - text.length / 2) < abs((best ?? 0) - text.length / 2) {
+                best = cut
+            }
+        }
+        guard let cut = best else { return nil }
+        return (NSRange(location: range.location, length: cut),
+                NSRange(location: range.location + cut,
+                        length: range.length - cut))
+    }
+
+    /// 把一段白话在句末标点处近中点切两半；切不动返回 nil。
+    private func splitPlainParagraph(_ text: String) -> (String, String)? {
+        let ns = text as NSString
+        let terminators: Set<unichar> = [0x3002, 0xFF01, 0xFF1F, 0xFF1B, 0x2026]
+        var best: Int?
+        for i in 0..<ns.length where terminators.contains(ns.character(at: i)) {
+            let cut = i + 1
+            guard cut > 8, cut < ns.length - 8 else { continue }
+            if best == nil
+                || abs(cut - ns.length / 2) < abs((best ?? 0) - ns.length / 2) {
+                best = cut
+            }
+        }
+        guard let cut = best else { return nil }
+        let head = ns.substring(to: cut)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let tail = ns.substring(from: cut)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return head.isEmpty || tail.isEmpty ? nil : (head, tail)
+    }
+
+    /// 段落对齐分组：先把段数悬殊的一边按句切分拉近（防整章一段
+    /// 对多段白话又堆一起），再按累计长度比例把原文段与白话段分组，
+    /// 每组内容互相对应，显示时组内原文在前、白话紧跟。
+    private func alignedGroups()
+        -> [(original: [NSRange], plain: [String])] {
+        var original = originalParagraphs()
+        var plain = plainParagraphs()
+        guard !original.isEmpty, !plain.isEmpty else {
+            return [(original, plain)]
+        }
+        var guardCount = 0
+        while original.count * 2 < plain.count, guardCount < 400 {
+            guardCount += 1
+            guard let index = original.indices.max(by: {
+                original[$0].length < original[$1].length
+            }), let (a, b) = splitOriginalRange(original[index]) else { break }
+            original.replaceSubrange(index...index, with: [a, b])
+        }
+        guardCount = 0
+        while plain.count * 2 < original.count, guardCount < 400 {
+            guardCount += 1
+            guard let index = plain.indices.max(by: {
+                (plain[$0] as NSString).length < (plain[$1] as NSString).length
+            }), let (a, b) = splitPlainParagraph(plain[index]) else { break }
+            plain.replaceSubrange(index...index, with: [a, b])
+        }
+        let totalOriginal = max(original.reduce(0) { $0 + $1.length }, 1)
+        let totalPlain = max(plain.reduce(0) {
+            $0 + ($1 as NSString).length
+        }, 1)
+        var groups: [(original: [NSRange], plain: [String])] = []
+        var i = 0, j = 0
+        var usedOriginal = 0, usedPlain = 0
+        while i < original.count || j < plain.count {
+            var groupOriginal: [NSRange] = []
+            var groupPlain: [String] = []
+            if i < original.count {
+                groupOriginal.append(original[i])
+                usedOriginal += original[i].length
+                i += 1
+            }
+            if j < plain.count {
+                groupPlain.append(plain[j])
+                usedPlain += (plain[j] as NSString).length
+                j += 1
+            }
+            // 累计比例落后的一边继续并入本组，直到两边进度接近。
+            var progressed = true
+            while progressed {
+                progressed = false
+                let fractionOriginal = Double(usedOriginal) / Double(totalOriginal)
+                let fractionPlain = Double(usedPlain) / Double(totalPlain)
+                if fractionOriginal < fractionPlain - 0.02, i < original.count {
+                    groupOriginal.append(original[i])
+                    usedOriginal += original[i].length
+                    i += 1
+                    progressed = true
+                } else if fractionPlain < fractionOriginal - 0.02,
+                          j < plain.count {
+                    groupPlain.append(plain[j])
+                    usedPlain += (plain[j] as NSString).length
+                    j += 1
+                    progressed = true
+                }
+            }
+            groups.append((groupOriginal, groupPlain))
+        }
+        return groups
+    }
+
     /// 整章富文本（单个 UITextView 渲染，TextKit 按视口增量布局）：
-    /// 按模式渲染——原文：正文 + 高亮底色 + 笔记下划线；
-    /// 对照：原文部分同上，白话附在后面；白话：只白话，
-    /// 不涂高亮（锚点在原文上），选字高亮禁用，切回即恢复。
-    /// 只在内容/字号/行距/主题/高亮/模式变化时由 ChapterTextView 重建。
-    private func attributedChapter() -> NSAttributedString {
+    /// 原文：正文 + 高亮底色 + 笔记下划线；
+    /// 对照：一段原文紧跟对应白话逐段交替，白话小一号灰字带左缩进，
+    /// 原文段仍可选中高亮（segments 映射回原文锚点）；
+    /// 白话：只白话，不涂高亮，选字高亮禁用，切回即恢复。
+    private func readingDisplay() -> ReadingDisplay {
         let size = CGFloat(fontSize)
         let style = NSMutableParagraphStyle()
         style.lineSpacing = CGFloat(lineSpacing)
@@ -1106,57 +1271,113 @@ struct ChapterView: View {
         } else {
             font = baseFont
         }
+        let originalAttrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: theme.uiText,
+            .paragraphStyle: style,
+        ]
         if effectiveMode == .plain, let plain {
             let plainStyle = NSMutableParagraphStyle()
             plainStyle.lineSpacing = CGFloat(lineSpacing)
             plainStyle.paragraphSpacing = size * 0.7
-            return NSAttributedString(string: plain, attributes: [
-                .font: UIFont.systemFont(ofSize: size),
-                .foregroundColor: theme.uiText,
-                .paragraphStyle: plainStyle,
-            ])
+            return ReadingDisplay(
+                text: NSAttributedString(string: plain, attributes: [
+                    .font: UIFont.systemFont(ofSize: size),
+                    .foregroundColor: theme.uiText,
+                    .paragraphStyle: plainStyle,
+                ]),
+                segments: [])
         }
-        let result = NSMutableAttributedString(string: originalText, attributes: [
-            .font: font,
-            .foregroundColor: theme.uiText,
-            .paragraphStyle: style,
-        ])
-        let highlightTextColor = UIColor(red: 0.16, green: 0.13, blue: 0.08, alpha: 1)
+
+        let result = NSMutableAttributedString()
+        var segments: [(original: NSRange, display: NSRange)] = []
+        let nsOriginal = originalText as NSString
+
+        if effectiveMode == .both, hasPlain {
+            let groups = alignedGroups()
+            let plainStyle = NSMutableParagraphStyle()
+            plainStyle.lineSpacing = CGFloat(lineSpacing) * 0.7
+            plainStyle.paragraphSpacing = size * 0.9
+            plainStyle.headIndent = size * 1.2
+            plainStyle.firstLineHeadIndent = size * 1.2
+            let plainAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: max(size - 3, 13)),
+                .foregroundColor: theme.uiSecondaryText,
+                .paragraphStyle: plainStyle,
+            ]
+            for group in groups {
+                for range in group.original {
+                    let start = result.length
+                    result.append(NSAttributedString(
+                        string: nsOriginal.substring(with: range),
+                        attributes: originalAttrs))
+                    segments.append((
+                        original: range,
+                        display: NSRange(location: start,
+                                         length: result.length - start)))
+                    result.append(NSAttributedString(
+                        string: "\n", attributes: originalAttrs))
+                }
+                for paragraph in group.plain {
+                    result.append(NSAttributedString(
+                        string: paragraph + "\n",
+                        attributes: plainAttrs))
+                }
+            }
+        } else {
+            result.append(NSAttributedString(string: originalText,
+                                             attributes: originalAttrs))
+            segments = [(original: NSRange(location: 0, length: nsOriginal.length),
+                         display: NSRange(location: 0, length: result.length))]
+        }
+
+        // 高亮/笔记下划线：原文范围经 segments 映射到显示范围逐段涂。
+        let highlightTextColor = theme.isNight
+            ? UIColor(red: 0.95, green: 0.92, blue: 0.85, alpha: 1)
+            : UIColor(red: 0.16, green: 0.13, blue: 0.08, alpha: 1)
         var occupied: [NSRange] = []
         for item in highlights where item.chapterId == resolvedChapterId {
-            guard let range = resolvedRange(for: item, occupied: occupied) else { continue }
+            guard let range = resolvedRange(for: item, occupied: occupied)
+            else { continue }
             occupied.append(range)
-            result.addAttributes([
-                .backgroundColor: HighlightPalette.uiColor(for: item.color),
-                .foregroundColor: highlightTextColor,
-            ], range: range)
+            for piece in displayPieces(forOriginal: range, segments: segments) {
+                result.addAttributes([
+                    .backgroundColor: HighlightPalette.uiColor(
+                        for: item.color, night: theme.isNight),
+                    .foregroundColor: highlightTextColor,
+                ], range: piece)
+            }
         }
-        // 有笔记的引文加下划线，点按可看笔记。
         for note in notes where note.chapterId == resolvedChapterId {
             guard let quote = note.quote, !quote.isEmpty else { continue }
             let probe = HighlightItem(id: note.id, bookId: bookId,
                                       chapterId: resolvedChapterId,
                                       quote: quote, color: "yellow")
             if let range = resolvedRange(for: probe) {
-                result.addAttribute(.underlineStyle,
-                                    value: NSUnderlineStyle.single.rawValue,
-                                    range: range)
+                for piece in displayPieces(forOriginal: range,
+                                           segments: segments) {
+                    result.addAttribute(.underlineStyle,
+                                        value: NSUnderlineStyle.single.rawValue,
+                                        range: piece)
+                }
             }
         }
-        if effectiveMode == .both, let plain, hasPlain {
-            let plainStyle = NSMutableParagraphStyle()
-            plainStyle.lineSpacing = CGFloat(lineSpacing) * 0.7
-            plainStyle.paragraphSpacing = size * 0.5
-            let plainFont = UIFont.systemFont(ofSize: max(size - 3, 13))
-            result.append(NSAttributedString(
-                string: "\n\n白话\n" + plain,
-                attributes: [
-                    .font: plainFont,
-                    .foregroundColor: theme.uiSecondaryText,
-                    .paragraphStyle: plainStyle,
-                ]))
+        return ReadingDisplay(text: result, segments: segments)
+    }
+
+    /// 原文范围 -> 显示范围碎片（跨段时每段一块）。
+    private func displayPieces(
+        forOriginal range: NSRange,
+        segments: [(original: NSRange, display: NSRange)]
+    ) -> [NSRange] {
+        segments.compactMap { segment in
+            let hit = NSIntersectionRange(segment.original, range)
+            guard hit.length > 0 else { return nil }
+            return NSRange(
+                location: segment.display.location
+                    + (hit.location - segment.original.location),
+                length: hit.length)
         }
-        return result
     }
 
     // MARK: 页面
@@ -1231,7 +1452,6 @@ struct ChapterView: View {
             ChapterTocView(bookTitle: bookTitle,
                            items: tocItems,
                            currentId: resolvedChapterId,
-                           bookmarkedChapterIds: bookmarkedChapterIds,
                            theme: theme,
                            onSelect: { item in
                                showToc = false
@@ -1280,6 +1500,14 @@ struct ChapterView: View {
             if !Task.isCancelled { toast = nil }
         }
         .task { await loadInitial() }
+        .onAppear {
+            if !themeMigrated {
+                themeMigrated = true
+                if themeRaw == ReadingTheme.white.rawValue {
+                    themeRaw = ReadingTheme.system.rawValue
+                }
+            }
+        }
         .onChange(of: textModeRaw) { _, newValue in
             // 切模式清选区/高亮操作条：锚点只对原文有效，
             // 切回原文/对照时高亮按原锚点重新涂上。
@@ -1305,11 +1533,9 @@ struct ChapterView: View {
                     await afterLogin()
                 }
             } else {
-                // 退出账号后本章高亮/笔记/书签立即清空，回只读态。
+                // 退出账号后本章高亮/笔记立即清空，回只读态。
                 highlights = []
                 notes = []
-                bookmarkedChapterIds = []
-                bookmarkIds = [:]
                 activeHighlight = nil
             }
         }
@@ -1347,15 +1573,6 @@ struct ChapterView: View {
             .foregroundStyle(isLiked ? DS.ColorToken.brandRed : theme.text)
             .disabled(resolvedChapterId.isEmpty)
             .accessibilityLabel(isLiked ? "取消喜欢" : "喜欢本章")
-
-            Button {
-                toggleBookmark()
-            } label: {
-                Image(systemName: isBookmarked ? "bookmark.fill" : "bookmark")
-            }
-            .foregroundStyle(isBookmarked ? DS.ColorToken.brandRed : theme.text)
-            .disabled(resolvedChapterId.isEmpty)
-            .accessibilityLabel(isBookmarked ? "取消书签" : "加书签")
 
             Button {
                 showNotes = true
@@ -1423,10 +1640,6 @@ struct ChapterView: View {
                 .foregroundStyle(theme.text)
             HStack(spacing: 8) {
                 Text("\(chapterProgressText) · 已读 \(progressPercent)%")
-                if isBookmarked {
-                    Label("已加书签", systemImage: "bookmark.fill")
-                        .foregroundStyle(DS.ColorToken.brandRed)
-                }
                 if isLocal {
                     Text("离线样本")
                 }
@@ -1508,14 +1721,13 @@ struct ChapterView: View {
         } else if original != nil {
             // 单个可滚动 UITextView：TextKit 按视口增量布局，长章不卡；
             // 跨段选区、点高亮命中、滚动进度都走原生。
+            let display = readingDisplay()
             ChapterTextView(
-                attributedText: attributedChapter(),
-                // 白话模式 bodyLength=0：选区不触发高亮操作条
-                //（高亮锚点在原文上），系统复制仍可用。
-                bodyLength: effectiveMode == .plain
-                    ? 0 : (originalText as NSString).length,
-                highlightRanges: effectiveMode == .plain
-                    ? [] : chapterHighlightRanges,
+                attributedText: display.text,
+                // 原文段映射：对照交替时选区靠它换回原文锚点；
+                // 白话模式 segments 为空，选区不触发高亮操作条。
+                segments: display.segments,
+                highlightRanges: chapterHighlightRanges(segments: display.segments),
                 tintColor: theme.isNight
                     ? UIColor(red: 0.95, green: 0.75, blue: 0.35, alpha: 1)
                     : UIColor(red: 0.80, green: 0.55, blue: 0.10, alpha: 1),
@@ -1546,14 +1758,19 @@ struct ChapterView: View {
         }
     }
 
-    /// 本章高亮的显示范围（与 attributedChapter 同一套定位，供点按命中）。
-    private var chapterHighlightRanges: [(item: HighlightItem, range: NSRange)] {
+    /// 本章高亮的显示范围（原文锚点经 segments 映射，供点按命中）。
+    private func chapterHighlightRanges(
+        segments: [(original: NSRange, display: NSRange)]
+    ) -> [(item: HighlightItem, range: NSRange)] {
         var occupied: [NSRange] = []
         var result: [(HighlightItem, NSRange)] = []
         for item in highlights where item.chapterId == resolvedChapterId {
-            guard let range = resolvedRange(for: item, occupied: occupied) else { continue }
+            guard let range = resolvedRange(for: item, occupied: occupied)
+            else { continue }
             occupied.append(range)
-            result.append((item, range))
+            for piece in displayPieces(forOriginal: range, segments: segments) {
+                result.append((item, piece))
+            }
         }
         return result
     }
@@ -1642,6 +1859,7 @@ struct ChapterView: View {
             }
         }
         .background(theme.background.ignoresSafeArea())
+        .preferredColorScheme(theme.isNight ? .dark : .light)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
@@ -1681,7 +1899,7 @@ struct ChapterView: View {
                         ForEach(chapterHighlights) { highlight in
                             HStack(alignment: .top, spacing: 10) {
                                 Circle()
-                                    .fill(HighlightPalette.color(for: highlight.color))
+                                    .fill(HighlightPalette.color(for: highlight.color, night: theme.isNight))
                                     .frame(width: 12, height: 12)
                                     .overlay(Circle().stroke(theme.separator, lineWidth: 1))
                                     .padding(.top, 3)
@@ -1719,6 +1937,7 @@ struct ChapterView: View {
             }
         }
         .background(theme.background.ignoresSafeArea())
+        .preferredColorScheme(theme.isNight ? .dark : .light)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
@@ -1869,7 +2088,7 @@ struct ChapterView: View {
                         onColor(option.name)
                     } label: {
                         Circle()
-                            .fill(option.color)
+                            .fill(theme.isNight ? option.nightColor : option.color)
                             .frame(width: 28, height: 28)
                             .overlay(
                                 Circle().stroke(
@@ -1880,8 +2099,9 @@ struct ChapterView: View {
                                 if currentColor == option.name {
                                     Image(systemName: "checkmark")
                                         .font(.system(size: 11, weight: .bold))
-                                        .foregroundStyle(
-                                            Color(red: 0.16, green: 0.13, blue: 0.08))
+                                        .foregroundStyle(theme.isNight
+                                            ? Color.white
+                                            : Color(red: 0.16, green: 0.13, blue: 0.08))
                                 }
                             }
                     }
@@ -2065,7 +2285,7 @@ struct ChapterView: View {
                          chapterTitle: resolvedChapterTitle)
     }
 
-    // MARK: 高亮 / 笔记 / 书签数据
+    // MARK: 高亮 / 笔记数据
 
     @MainActor
     private func loadUserData() async {
@@ -2077,19 +2297,15 @@ struct ChapterView: View {
         guard store.isLoggedIn, !chapterId.isEmpty else {
             highlights = []
             notes = []
-            bookmarkedChapterIds = []
-            bookmarkIds = [:]
             return
         }
-        // 三个请求并行；任一失败保留现状（乐观更新的数据不被冲掉）。
+        // 两个请求并行；任一失败保留现状（乐观更新的数据不被冲掉）。
         async let highlightsTask = try? await APIClient.shared.highlights(
             bookId: bookId, chapterId: chapterId)
         async let notesTask = try? await APIClient.shared.notes(
             bookId: bookId, chapterId: chapterId)
-        async let bookmarksTask = try? await APIClient.shared.bookmarks(bookId: bookId)
         let remoteHighlights = await highlightsTask
         let remoteNotes = await notesTask
-        let remoteBookmarks = await bookmarksTask
         guard resolvedChapterId == chapterId else { return }
         if let remoteHighlights {
             // 后端若忽略查询参数返回全部，这里再按书/章过滤一遍；同句去重。
@@ -2124,23 +2340,12 @@ struct ChapterView: View {
                                 quote: item.quote)
             }
         }
-        if let remoteBookmarks {
-            let mine = remoteBookmarks.filter {
-                ($0.bookId.isEmpty || $0.bookId == bookId) && !$0.chapterId.isEmpty
-            }
-            bookmarkedChapterIds = Set(mine.map(\.chapterId))
-            bookmarkIds = Dictionary(
-                mine.filter { !$0.id.isEmpty }.map { ($0.chapterId, $0.id) },
-                uniquingKeysWith: { first, _ in first })
-        }
     }
 
     private func loadLocalUserData() {
         guard store.isLoggedIn else {
             highlights = []
             notes = []
-            bookmarkedChapterIds = []
-            bookmarkIds = [:]
             return
         }
         highlights = ReadingLocalStore.loadHighlights().filter {
@@ -2149,8 +2354,6 @@ struct ChapterView: View {
         notes = ReadingLocalStore.loadNotes().filter {
             $0.bookId == bookId && $0.chapterId == resolvedChapterId
         }
-        bookmarkedChapterIds = Set(ReadingLocalStore.loadBookmarks()[bookId] ?? [])
-        bookmarkIds = [:]
     }
 
     private func persistLocalHighlights() {
@@ -2169,12 +2372,6 @@ struct ChapterView: View {
         ReadingLocalStore.saveNotes(all)
     }
 
-    private func persistLocalBookmarks() {
-        var all = ReadingLocalStore.loadBookmarks()
-        all[bookId] = Array(bookmarkedChapterIds).sorted()
-        ReadingLocalStore.saveBookmarks(all)
-    }
-
     /// 登录成功后：刷新本章数据，并续上未登录时暂存的意图。
     @MainActor
     private func afterLogin() async {
@@ -2185,10 +2382,6 @@ struct ChapterView: View {
             let range = pendingRange
             pendingRange = nil
             saveHighlight(quote: quote, color: pendingColor, range: range)
-        }
-        if pendingBookmark {
-            pendingBookmark = false
-            if !isBookmarked { toggleBookmark() }
         }
         if pendingNoteSave {
             pendingNoteSave = false
@@ -2438,61 +2631,7 @@ struct ChapterView: View {
         }
     }
 
-    // MARK: 书签与喜欢
-
-    private func toggleBookmark() {
-        guard !resolvedChapterId.isEmpty else { return }
-        guard store.isLoggedIn else {
-            pendingBookmark = true
-            requireLogin("登录后书签跟着账号走，换手机也不丢。")
-            return
-        }
-        let chapterId = resolvedChapterId
-        let adding = !bookmarkedChapterIds.contains(chapterId)
-        if isLocal {
-            if adding {
-                bookmarkedChapterIds.insert(chapterId)
-            } else {
-                bookmarkedChapterIds.remove(chapterId)
-            }
-            persistLocalBookmarks()
-            toast = adding ? "已加书签" : "已取消书签"
-            return
-        }
-        // 乐观更新，失败回滚。
-        if adding {
-            bookmarkedChapterIds.insert(chapterId)
-        } else {
-            bookmarkedChapterIds.remove(chapterId)
-        }
-        let existingId = bookmarkIds[chapterId] ?? ""
-        Task { @MainActor in
-            do {
-                if adding {
-                    let created = try await APIClient.shared.addBookmark(
-                        bookId: bookId, chapterId: chapterId)
-                    if let created, !created.id.isEmpty {
-                        bookmarkIds[chapterId] = created.id
-                    }
-                    toast = "已加书签"
-                } else {
-                    try await APIClient.shared.deleteBookmark(
-                        bookId: bookId, chapterId: chapterId, id: existingId)
-                    bookmarkIds.removeValue(forKey: chapterId)
-                    toast = "已取消书签"
-                }
-            } catch {
-                if adding {
-                    bookmarkedChapterIds.remove(chapterId)
-                } else {
-                    bookmarkedChapterIds.insert(chapterId)
-                }
-                handleAPIError(error, fallback: "书签没存上，再试一次。")
-            }
-        }
-    }
-
-    /// 喜欢本章（爱心=收藏，只有一个爱心）：未登录弹登录，不本地保存。
+    /// 喜欢本章（只有爱心一个入口）：未登录弹登录，不本地保存。
     private func toggleLike() {
         guard !resolvedChapterId.isEmpty else { return }
         guard store.isLoggedIn else {
@@ -2649,8 +2788,12 @@ private struct ReadingSettingsView: View {
     /// 本章白话是否已生成；没有时不给假开关。
     let hasPlain: Bool
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
 
-    private var theme: ReadingTheme { ReadingTheme(rawValue: themeRaw) ?? .white }
+    private var theme: ReadingTheme {
+        (ReadingTheme(rawValue: themeRaw) ?? .system)
+            .resolved(dark: colorScheme == .dark)
+    }
 
     private let fontPresets: [(label: String, size: Double)] = [
         ("小", 16), ("中", 19), ("大", 22), ("特大", 26),
@@ -2706,7 +2849,7 @@ private struct ReadingSettingsView: View {
                     }
                     Text(textModeRaw == ReadingTextMode.plain.rawValue
                          ? "白话模式下不能选字高亮（高亮锚在原文上），切回原文或对照即可。"
-                         : "对照是原文在前、白话附在后面；白话只看现代汉语译文。")
+                         : "对照是逐段交替：一段原文紧跟它对应的白话；白话只看现代汉语译文。")
                         .font(DS.FontToken.caption)
                         .foregroundStyle(theme.secondaryText)
                 } else {
@@ -2760,7 +2903,7 @@ private struct ReadingSettingsView: View {
                 Text("背景")
                     .font(DS.FontToken.sub)
                     .foregroundStyle(theme.secondaryText)
-                HStack(spacing: 14) {
+                HStack(spacing: 10) {
                     ForEach(ReadingTheme.allCases, id: \.rawValue) { option in
                         Button {
                             themeRaw = option.rawValue
@@ -2768,8 +2911,8 @@ private struct ReadingSettingsView: View {
                             VStack(spacing: 6) {
                                 ZStack {
                                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(option.background)
-                                        .frame(width: 64, height: 48)
+                                        .fill(option.resolved(dark: colorScheme == .dark).background)
+                                        .frame(width: 58, height: 44)
                                         .overlay(
                                             RoundedRectangle(cornerRadius: 12,
                                                              style: .continuous)
@@ -2779,7 +2922,7 @@ private struct ReadingSettingsView: View {
                                                         lineWidth: themeRaw == option.rawValue ? 2 : 1))
                                     Text("道")
                                         .font(.system(size: 17, design: .serif))
-                                        .foregroundStyle(option.text)
+                                        .foregroundStyle(option.resolved(dark: colorScheme == .dark).text)
                                 }
                                 Text(option.title)
                                     .font(DS.FontToken.caption)
@@ -2816,6 +2959,7 @@ private struct ReadingSettingsView: View {
         .padding(20)
         }
         .background(theme.background.ignoresSafeArea())
+        .preferredColorScheme(theme.isNight ? .dark : .light)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
@@ -2843,7 +2987,6 @@ private struct ChapterTocView: View {
     let bookTitle: String
     let items: [TocItem]
     let currentId: String
-    let bookmarkedChapterIds: Set<String>
     let theme: ReadingTheme
     var onSelect: (TocItem) -> Void
     var onRetry: () -> Void
@@ -2955,6 +3098,7 @@ private struct ChapterTocView: View {
             }
         }
         .background(theme.background.ignoresSafeArea())
+        .preferredColorScheme(theme.isNight ? .dark : .light)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
@@ -2974,12 +3118,6 @@ private struct ChapterTocView: View {
                     .foregroundStyle(theme.text)
                     .lineLimit(1)
                 Spacer(minLength: 0)
-                if bookmarkedChapterIds.contains(item.id) {
-                    Image(systemName: "bookmark.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(DS.ColorToken.brandRed)
-                        .accessibilityLabel("已加书签")
-                }
                 if isCurrent {
                     Image(systemName: "checkmark")
                         .font(.system(size: 13, weight: .bold))
@@ -3082,6 +3220,7 @@ private struct NoteEditorView: View {
         }
         .padding(20)
         .background(theme.background.ignoresSafeArea())
+        .preferredColorScheme(theme.isNight ? .dark : .light)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .onAppear { editorFocused = true }
@@ -3096,8 +3235,9 @@ private struct NoteEditorView: View {
 /// 长按选字走底部操作条，系统菜单只留复制，避免双菜单。
 private struct ChapterTextView: UIViewRepresentable {
     let attributedText: NSAttributedString
-    /// 原文长度（UTF-16）：白话附在原文之后，选区/高亮只认原文区。
-    let bodyLength: Int
+    /// 原文段映射（原文范围 <-> 显示范围）：对照逐段交替时
+    /// 选区只认原文段，并换回原文偏移存锚点；白话模式为空。
+    let segments: [(original: NSRange, display: NSRange)]
     let highlightRanges: [(item: HighlightItem, range: NSRange)]
     let tintColor: UIColor
     let backgroundColor: UIColor
@@ -3196,18 +3336,32 @@ private struct ChapterTextView: UIViewRepresentable {
 
         func textViewDidChangeSelection(_ textView: UITextView) {
             let range = textView.selectedRange
-            guard range.length > 0,
-                  range.location != NSNotFound,
-                  range.location < parent.bodyLength else {
+            guard range.length > 0, range.location != NSNotFound else {
                 parent.onSelectionChange(nil, nil)
                 return
             }
-            // 选区跨进白话区时只取原文部分。
-            let clamped = NSRange(
-                location: range.location,
-                length: min(range.length, parent.bodyLength - range.location))
-            let quote = (textView.text as NSString).substring(with: clamped)
-            parent.onSelectionChange(quote, clamped)
+            // 选区与原文段求交：只取原文部分，换回原文偏移；
+            // 纯选白话不触发高亮操作条（复制仍走系统菜单）。
+            var originalStart: Int?
+            var originalEnd: Int?
+            var quote = ""
+            let nsText = textView.text as NSString
+            for segment in parent.segments {
+                let hit = NSIntersectionRange(segment.display, range)
+                guard hit.length > 0 else { continue }
+                let mapped = segment.original.location
+                    + (hit.location - segment.display.location)
+                if originalStart == nil { originalStart = mapped }
+                originalEnd = mapped + hit.length
+                quote += nsText.substring(with: hit)
+            }
+            guard let start = originalStart, let end = originalEnd,
+                  end > start else {
+                parent.onSelectionChange(nil, nil)
+                return
+            }
+            parent.onSelectionChange(
+                quote, NSRange(location: start, length: end - start))
         }
 
         /// 系统菜单只留复制，高亮/笔记/分享走底部操作条（防双菜单）。
