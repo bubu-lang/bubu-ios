@@ -168,7 +168,7 @@ struct BookCoverView: View {
         self.height = height
     }
 
-    /// 本地 Seed 书（Profile 收藏列表仍在用此签名）。
+    /// 本地 Seed 书（Profile 喜欢列表仍在用此签名）。
     init(book: Book, width: CGFloat = 44, height: CGFloat = 58) {
         self.init(title: book.title, coverID: book.id, width: width, height: height)
     }
@@ -328,7 +328,9 @@ extension ReadingView {
 
     private var lastRead: (bookId: String, bookTitle: String,
                            chapterId: String, chapterTitle: String)? {
-        guard let bookId = store.lastRead["bookId"], !bookId.isEmpty,
+        // 未登录不记录也不展示最近阅读（旧版本地记录不外露）。
+        guard store.isLoggedIn,
+              let bookId = store.lastRead["bookId"], !bookId.isEmpty,
               let bookTitle = store.lastRead["bookTitle"], !bookTitle.isEmpty,
               let chapterId = store.lastRead["chapterId"], !chapterId.isEmpty,
               let chapterTitle = store.lastRead["chapterTitle"], !chapterTitle.isEmpty
@@ -537,7 +539,7 @@ struct BookDetailView: View {
                     ChapterView(book: book, chapter: chapter)
                 } label: {
                     chapterRow(title: chapter.title,
-                               isFavorite: store.favorites.contains(chapter.id))
+                               isLiked: store.isLoggedIn && store.favorites.contains(chapter.id))
                 }
                 .buttonStyle(PressableStyle())
                 if chapter.id != book.chapters.last?.id {
@@ -564,7 +566,7 @@ struct BookDetailView: View {
                         ChapterView(book: book, chapter: chapter)
                     } label: {
                         chapterRow(title: chapter.title,
-                                   isFavorite: store.favorites.contains(chapter.id))
+                                   isLiked: store.isLoggedIn && store.favorites.contains(chapter.id))
                     }
                     .buttonStyle(PressableStyle())
                     if chapter.id != chapters.last?.id {
@@ -575,17 +577,18 @@ struct BookDetailView: View {
         }
     }
 
-    private func chapterRow(title: String, isFavorite: Bool) -> some View {
+    private func chapterRow(title: String, isLiked: Bool) -> some View {
         HStack(spacing: 12) {
             Text(title)
                 .font(DS.FontToken.body)
                 .foregroundStyle(DS.ColorToken.textPrimary)
                 .lineLimit(1)
             Spacer()
-            if isFavorite {
-                Image(systemName: "bookmark.fill")
+            if isLiked {
+                Image(systemName: "heart.fill")
                     .font(.system(size: 13))
-                    .accessibilityLabel("已收藏")
+                    .foregroundStyle(DS.ColorToken.brandRed)
+                    .accessibilityLabel("已喜欢")
             }
             Image(systemName: "chevron.right")
                 .font(.system(size: 12, weight: .semibold))
@@ -615,8 +618,9 @@ struct BookDetailView: View {
 /// 字号/行距/背景（白·米黄·夜间）设置持久化，目录抽屉，上一章/下一章，
 /// 进度百分比，点按上下半屏翻页，选中文字高亮（UITextView 桥接），
 /// 笔记/感想，分享卡片图，书签。远程章节拉后端原文并同步高亮/笔记/书签；
-/// 本地 Seed 章节不拉接口，高亮/笔记/书签存本机 UserDefaults。
-/// 进入即 recordRead（继续读卡真记录）；收藏同步后端并写 favoriteMeta 供离线展示。
+/// 本地 Seed 章节不拉接口，登录后高亮/笔记/书签存本机 UserDefaults。
+/// 未登录只读：点喜欢（爱心=收藏）/高亮/笔记/书签弹登录，不本地保存，
+/// 也不记录最近阅读。喜欢同步后端并写 favoriteMeta 供离线展示。
 
 // MARK: - 阅读主题与高亮色
 
@@ -769,7 +773,8 @@ private struct TocItem: Identifiable, Equatable {
     let title: String
 }
 
-/// 本地 Seed 章节的高亮/笔记/书签存本机（远程章节走后端，不进这里）。
+/// 本地 Seed 章节的高亮/笔记/书签存本机（远程章节走后端，不进这里）；
+/// 只在登录后读写，未登录不落盘也不展示。
 private enum ReadingLocalStore {
     private static let highlightsKey = "reading.localHighlights"
     private static let notesKey = "reading.localNotes"
@@ -902,7 +907,7 @@ struct ChapterView: View {
         _resolvedChapterTitle = State(initialValue: chapterTitle)
     }
 
-    /// 本地 Seed 章节（Profile 收藏列表仍在用此签名）。
+    /// 本地 Seed 章节（Profile 喜欢列表仍在用此签名）。
     init(book: Book, chapter: Chapter) {
         self.init(bookId: book.id, bookTitle: book.title,
                   chapterId: chapter.id, chapterTitle: chapter.title,
@@ -918,7 +923,7 @@ struct ChapterView: View {
                   localOriginal: nil, localPlain: nil)
     }
 
-    /// 按 id 直达远程章节（继续读卡 / 收藏 meta）。chapterId 传空表示该书第一章，加载时解析。
+    /// 按 id 直达远程章节（继续读卡 / 喜欢 meta）。chapterId 传空表示该书第一章，加载时解析。
     init(bookId: String, bookTitle: String, chapterId: String, chapterTitle: String) {
         self.init(bookId: bookId, bookTitle: bookTitle,
                   chapterId: chapterId, chapterTitle: chapterTitle,
@@ -929,8 +934,10 @@ struct ChapterView: View {
     private var isLocal: Bool { !localChapters.isEmpty }
     private var theme: ReadingTheme { ReadingTheme(rawValue: themeRaw) ?? .white }
     private var originalText: String { original ?? "" }
-    private var isFavorite: Bool {
-        !resolvedChapterId.isEmpty && store.favorites.contains(resolvedChapterId)
+    /// 喜欢（爱心）状态：未登录永远不亮，旧版本地记录不外露。
+    private var isLiked: Bool {
+        store.isLoggedIn && !resolvedChapterId.isEmpty
+            && store.favorites.contains(resolvedChapterId)
     }
     private var isBookmarked: Bool {
         !resolvedChapterId.isEmpty && bookmarkedChapterIds.contains(resolvedChapterId)
@@ -1240,6 +1247,13 @@ struct ChapterView: View {
                     try? await Task.sleep(nanoseconds: 400_000_000)
                     await afterLogin()
                 }
+            } else {
+                // 退出账号后本章高亮/笔记/书签立即清空，回只读态。
+                highlights = []
+                notes = []
+                bookmarkedChapterIds = []
+                bookmarkIds = [:]
+                activeHighlight = nil
             }
         }
         .onDisappear { speech.stop() }
@@ -1267,6 +1281,15 @@ struct ChapterView: View {
             }
             .foregroundStyle(theme.text)
             .accessibilityLabel("阅读设置，字号行距背景")
+
+            Button {
+                toggleLike()
+            } label: {
+                Image(systemName: isLiked ? "heart.fill" : "heart")
+            }
+            .foregroundStyle(isLiked ? DS.ColorToken.brandRed : theme.text)
+            .disabled(resolvedChapterId.isEmpty)
+            .accessibilityLabel(isLiked ? "取消喜欢" : "喜欢本章")
 
             Button {
                 toggleBookmark()
@@ -1300,13 +1323,6 @@ struct ChapterView: View {
                 }
                 .disabled(originalText.isEmpty)
                 Button {
-                    toggleFavorite()
-                } label: {
-                    Label(isFavorite ? "取消收藏" : "收藏本章",
-                          systemImage: isFavorite ? "heart.fill" : "heart")
-                }
-                .disabled(resolvedChapterId.isEmpty)
-                Button {
                     showHighlights = true
                 } label: {
                     Label("本章高亮", systemImage: "highlighter")
@@ -1321,7 +1337,7 @@ struct ChapterView: View {
                 Image(systemName: "ellipsis.circle")
             }
             .foregroundStyle(theme.text)
-            .accessibilityLabel("更多：朗读、分享、收藏、高亮、简繁切换")
+            .accessibilityLabel("更多：朗读、分享、高亮、简繁切换")
         }
     }
 
@@ -1450,10 +1466,9 @@ struct ChapterView: View {
                 }
                 Spacer()
                 Button {
-                    noteQuote = nil
                     showNotes = false
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                        showNoteEditor = true
+                        openNoteEditor(quote: nil)
                     }
                 } label: {
                     Label("写感想", systemImage: "square.and.pencil")
@@ -1525,7 +1540,6 @@ struct ChapterView: View {
     }
 
     private var notesEmptyText: String {
-        if isLocal { return "离线样本的感想存在本机。选中一句写感想，或点右上角写一句。" }
         if !store.isLoggedIn { return "登录后感想跟着账号走。选中一句写感想，或点右上角写一句。" }
         return "选中一句写感想，或点右上角写一句，留给明天的自己。"
     }
@@ -1684,9 +1698,9 @@ struct ChapterView: View {
                     }
                 },
                 onNote: {
-                    noteQuote = quote.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let trimmed = quote.trimmingCharacters(in: .whitespacesAndNewlines)
                     clearSelection()
-                    showNoteEditor = true
+                    openNoteEditor(quote: trimmed)
                 },
                 onDelete: selectedExistingHighlight.map { existing in
                     { deleteHighlight(existing); clearSelection() }
@@ -1706,9 +1720,9 @@ struct ChapterView: View {
                 currentColor: current.color,
                 onColor: { color in recolorHighlight(current, color: color) },
                 onNote: {
-                    noteQuote = current.quote
+                    let quote = current.quote
                     activeHighlight = nil
-                    showNoteEditor = true
+                    openNoteEditor(quote: quote)
                 },
                 onDelete: {
                     deleteHighlight(current)
@@ -1924,7 +1938,8 @@ struct ChapterView: View {
     }
 
     private func recordRead() {
-        guard !resolvedChapterId.isEmpty else { return }
+        // 最近阅读是记录数据：未登录不记。
+        guard store.isLoggedIn, !resolvedChapterId.isEmpty else { return }
         store.recordRead(bookId: bookId, bookTitle: bookTitle,
                          chapterId: resolvedChapterId,
                          chapterTitle: resolvedChapterTitle)
@@ -2001,6 +2016,13 @@ struct ChapterView: View {
     }
 
     private func loadLocalUserData() {
+        guard store.isLoggedIn else {
+            highlights = []
+            notes = []
+            bookmarkedChapterIds = []
+            bookmarkIds = [:]
+            return
+        }
         highlights = ReadingLocalStore.loadHighlights().filter {
             $0.bookId == bookId && $0.chapterId == resolvedChapterId
         }
@@ -2036,6 +2058,7 @@ struct ChapterView: View {
     /// 登录成功后：刷新本章数据，并续上未登录时暂存的意图。
     @MainActor
     private func afterLogin() async {
+        recordRead()
         await loadUserData()
         if let quote = pendingQuote {
             pendingQuote = nil
@@ -2049,14 +2072,24 @@ struct ChapterView: View {
         }
         if pendingNoteSave {
             pendingNoteSave = false
-            if !noteDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                showNoteEditor = true
-            }
+            showNoteEditor = true
         }
     }
 
     private func requireLogin(_ message: String) {
         loginPrompt = message
+    }
+
+    /// 写笔记入口：未登录先弹登录（引文暂存，登录后自动打开编辑器），
+    /// 不打开编辑器、不本地保存。
+    private func openNoteEditor(quote: String?) {
+        noteQuote = quote
+        guard store.isLoggedIn else {
+            pendingNoteSave = true
+            requireLogin("登录后感想跟着账号走，换手机也不丢。")
+            return
+        }
+        showNoteEditor = true
     }
 
     private func handleAPIError(_ error: Error, fallback: String) {
@@ -2098,6 +2131,15 @@ struct ChapterView: View {
             clearSelection()
             return
         }
+        guard store.isLoggedIn else {
+            // 暂存选句，登录成功后自动保存（见 afterLogin）；未登录不落盘。
+            pendingQuote = trimmed
+            pendingRange = range
+            pendingColor = color
+            clearSelection()
+            requireLogin("登录后高亮跟着账号走，换手机也不丢。")
+            return
+        }
         if isLocal {
             highlights.append(HighlightItem(id: UUID().uuidString, bookId: bookId,
                                            chapterId: resolvedChapterId,
@@ -2107,15 +2149,6 @@ struct ChapterView: View {
             persistLocalHighlights()
             toast = "已高亮"
             clearSelection()
-            return
-        }
-        guard store.isLoggedIn else {
-            // 暂存选句，登录成功后自动保存（见 afterLogin）。
-            pendingQuote = trimmed
-            pendingRange = range
-            pendingColor = color
-            clearSelection()
-            requireLogin("登录后高亮跟着账号走，换手机也不丢。")
             return
         }
         let chapterId = resolvedChapterId
@@ -2147,6 +2180,10 @@ struct ChapterView: View {
 
     /// 已有高亮改色：本地乐观更新，远程 PATCH 同步，失败回滚。
     private func recolorHighlight(_ highlight: HighlightItem, color: String) {
+        guard store.isLoggedIn else {
+            requireLogin("登录后高亮跟着账号走，换手机也不丢。")
+            return
+        }
         guard highlight.color != color else { return }
         let oldColor = highlight.color
         if let index = highlights.firstIndex(where: { $0.id == highlight.id }) {
@@ -2160,7 +2197,7 @@ struct ChapterView: View {
             toast = "已换颜色"
             return
         }
-        guard store.isLoggedIn, !highlight.backendId.isEmpty else {
+        guard !highlight.backendId.isEmpty else {
             toast = "已换颜色"
             return
         }
@@ -2179,6 +2216,10 @@ struct ChapterView: View {
     }
 
     private func deleteHighlight(_ highlight: HighlightItem) {
+        guard store.isLoggedIn else {
+            requireLogin("登录后高亮跟着账号走，换手机也不丢。")
+            return
+        }
         highlights.removeAll { $0.id == highlight.id && $0.quote == highlight.quote }
         if isLocal {
             persistLocalHighlights()
@@ -2207,6 +2248,15 @@ struct ChapterView: View {
     private func saveNote() {
         let body = noteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty, !resolvedChapterId.isEmpty else { return }
+        guard store.isLoggedIn else {
+            // 草稿保留，登录后自动重新打开编辑器（见 afterLogin）；未登录不落盘。
+            pendingNoteSave = true
+            showNoteEditor = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                requireLogin("登录后感想跟着账号走，换手机也不丢。")
+            }
+            return
+        }
         if isLocal {
             notes.append(NoteItem(id: UUID().uuidString, bookId: bookId,
                                   chapterId: resolvedChapterId, body: body,
@@ -2216,15 +2266,6 @@ struct ChapterView: View {
             noteQuote = nil
             showNoteEditor = false
             toast = "感想已记下"
-            return
-        }
-        guard store.isLoggedIn else {
-            // 草稿保留，登录后自动重新打开编辑器（见 afterLogin）。
-            pendingNoteSave = true
-            showNoteEditor = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                requireLogin("登录后感想跟着账号走，换手机也不丢。")
-            }
             return
         }
         let chapterId = resolvedChapterId
@@ -2253,6 +2294,10 @@ struct ChapterView: View {
     }
 
     private func deleteNote(_ note: NoteItem) {
+        guard store.isLoggedIn else {
+            requireLogin("登录后感想跟着账号走，换手机也不丢。")
+            return
+        }
         notes.removeAll { $0.id == note.id && $0.body == note.body }
         if isLocal {
             persistLocalNotes()
@@ -2273,10 +2318,15 @@ struct ChapterView: View {
         }
     }
 
-    // MARK: 书签与收藏
+    // MARK: 书签与喜欢
 
     private func toggleBookmark() {
         guard !resolvedChapterId.isEmpty else { return }
+        guard store.isLoggedIn else {
+            pendingBookmark = true
+            requireLogin("登录后书签跟着账号走，换手机也不丢。")
+            return
+        }
         let chapterId = resolvedChapterId
         let adding = !bookmarkedChapterIds.contains(chapterId)
         if isLocal {
@@ -2287,11 +2337,6 @@ struct ChapterView: View {
             }
             persistLocalBookmarks()
             toast = adding ? "已加书签" : "已取消书签"
-            return
-        }
-        guard store.isLoggedIn else {
-            pendingBookmark = true
-            requireLogin("登录后书签跟着账号走，换手机也不丢。")
             return
         }
         // 乐观更新，失败回滚。
@@ -2327,8 +2372,13 @@ struct ChapterView: View {
         }
     }
 
-    private func toggleFavorite() {
+    /// 喜欢本章（爱心=收藏，只有一个爱心）：未登录弹登录，不本地保存。
+    private func toggleLike() {
         guard !resolvedChapterId.isEmpty else { return }
+        guard store.isLoggedIn else {
+            requireLogin("登录后点喜欢，喜欢的章节跟着账号走。")
+            return
+        }
         let adding = !store.favorites.contains(resolvedChapterId)
         withAnimation(.spring(response: 0.35, dampingFraction: 0.6)) {
             store.toggleFavorite(resolvedChapterId)
@@ -2340,6 +2390,7 @@ struct ChapterView: View {
         } else {
             store.favoriteMeta.removeValue(forKey: resolvedChapterId)
         }
+        toast = adding ? "已喜欢" : "已取消喜欢"
     }
 
     // MARK: 滚动进度
