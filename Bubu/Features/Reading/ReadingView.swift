@@ -797,6 +797,29 @@ private enum ReadingLocalStore {
 
 // MARK: - 阅读页
 
+
+/// 章节朗读（系统 TTS）。
+final class SpeechController: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
+    @Published var speaking = false
+    private let synth = AVSpeechSynthesizer()
+    override init() { super.init(); synth.delegate = self }
+    func toggle(text: String) {
+        if speaking { stop(); return }
+        let u = AVSpeechUtterance(string: text)
+        u.voice = AVSpeechSynthesisVoice(language: "zh-CN")
+        u.rate = 0.48
+        speaking = true
+        synth.speak(u)
+    }
+    func stop() { synth.stopSpeaking(at: .immediate); speaking = false }
+    func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        DispatchQueue.main.async { self.speaking = false }
+    }
+    func speechSynthesizer(_ s: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        DispatchQueue.main.async { self.speaking = false }
+    }
+}
+
 struct ChapterView: View {
     private let bookId: String
     private let bookTitle: String
@@ -1092,7 +1115,13 @@ struct ChapterView: View {
 
     // MARK: 页面
 
-    var body: some View {
+    var body: some View { AnyView(contentWithLifecycle) }
+
+    // 修饰链分段（每段 AnyView 擦除类型、独立 type-check，避免 body 表达式过复杂）：
+    // baseContent（布局/overlay/动画）→ contentWithNav（导航栏）
+    // → contentWithSheets（各 sheet）→ contentWithLifecycle（alert/task/onChange）。
+
+    @ViewBuilder private var baseContent: some View {
         VStack(alignment: .leading, spacing: 0) {
             if chromeVisible {
                 header
@@ -1109,6 +1138,10 @@ struct ChapterView: View {
         .overlay(alignment: .bottom) { selectionBar }
         .overlay(alignment: .bottom) { highlightBar }
         .overlay(alignment: .bottom) { toastView }
+    }
+
+    private var baseContentAnimated: some View {
+        AnyView(baseContent)
         .animation(.spring(response: 0.35, dampingFraction: 0.85),
                    value: selectedQuote)
         .animation(.spring(response: 0.35, dampingFraction: 0.85),
@@ -1118,6 +1151,10 @@ struct ChapterView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if chromeVisible { bottomBar }
         }
+    }
+
+    private var contentWithNav: some View {
+        AnyView(baseContentAnimated)
         .navigationTitle(resolvedChapterTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(chromeVisible ? .visible : .hidden, for: .navigationBar)
@@ -1125,6 +1162,10 @@ struct ChapterView: View {
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbarColorScheme(theme.isNight ? .dark : .light, for: .navigationBar)
         .toolbar { readingToolbar }
+    }
+
+    private var contentWithSheets: some View {
+        AnyView(contentWithNav)
         .sheet(isPresented: $showSettings) {
             ReadingSettingsView(fontSize: $fontSize,
                                 lineSpacing: $lineSpacing,
@@ -1160,6 +1201,10 @@ struct ChapterView: View {
         .sheet(item: $sharePayload) { payload in
             ActivityView(items: [payload.image, payload.text])
         }
+    }
+
+    private var contentWithLifecycle: some View {
+        AnyView(contentWithSheets)
         .alert("先登录", isPresented: Binding(
             get: { loginPrompt != nil },
             set: { if !$0 { loginPrompt = nil } }
