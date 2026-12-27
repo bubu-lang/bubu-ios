@@ -540,33 +540,88 @@ struct BirthInputView: View {
 // MARK: - 玩法详情（原功能保留）
 
 struct CompatibilityView: View {
+    @EnvironmentObject private var store: BubuStore
     @State private var otherName = ""
+    @State private var other = BirthProfile()
+    @State private var loading = false
+    @State private var chart: String?
+    @State private var interpretation: String?
+    @State private var error: String?
+    @State private var showLogin = false
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: DS.Spacing.cardGap) {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("你俩今天怎么样")
-                        .font(DS.FontToken.title)
-                    TextField("对方昵称", text: $otherName)
-                        .font(DS.FontToken.body)
-                        .padding(.horizontal, 14)
-                        .frame(height: 48)
+                    Text("你俩今天怎么样").font(DS.FontToken.title)
+                    TextField("对方昵称（选填）", text: $otherName)
+                        .font(DS.FontToken.body).padding(.horizontal, 14).frame(height: 48)
                         .background(Color.primary.opacity(0.04),
-                                    in: RoundedRectangle(cornerRadius: DS.Radius.small,
-                                                         style: .continuous))
-                    Text("合盘由后端按双方日主、生肖、夫妻宫计算，接入后出今日状态。")
-                        .font(DS.FontToken.sub)
+                                    in: RoundedRectangle(cornerRadius: DS.Radius.small, style: .continuous))
+                    Text("对方生日（农历）").font(DS.FontToken.sub)
                         .foregroundStyle(DS.ColorToken.textSecondary)
+                    BirthInputView(profile: $other)
+                    Button { submit() } label: {
+                        HStack(spacing: 8) {
+                            if loading { ProgressView().tint(DS.ColorToken.onAccent) }
+                            Text(loading ? "合盘中…" : "卜一下 · 合盘")
+                                .font(.system(size: 15, weight: .semibold))
+                        }.frame(maxWidth: .infinity).frame(height: 50)
+                        .background(Color.primary, in: Capsule())
+                        .foregroundStyle(DS.ColorToken.onAccent)
+                    }.buttonStyle(PressableStyle()).disabled(loading)
+                }.dsCard().riseIn(0)
+                if let error { Text(error).foregroundStyle(.red).font(DS.FontToken.sub) }
+                if let chart {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("盘面 · 后端排盘").font(DS.FontToken.sub)
+                            .foregroundStyle(DS.ColorToken.textSecondary)
+                        Text(chart).font(.system(size: 14, design: .monospaced))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }.frame(maxWidth: .infinity, alignment: .leading).dsCard()
                 }
-                .dsCard()
-                .riseIn(0)
+                if let interpretation {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("解读").font(DS.FontToken.sub)
+                            .foregroundStyle(DS.ColorToken.textSecondary)
+                        Text(interpretation).font(DS.FontToken.body).lineSpacing(5)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }.frame(maxWidth: .infinity, alignment: .leading).dsCard()
+                }
+            }.padding(.horizontal, DS.Spacing.page).padding(.top, 8).padding(.bottom, 36)
+        }.background(DS.ColorToken.background)
+        .navigationTitle("合盘").navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showLogin) { LoginView().environmentObject(store) }
+    }
+
+    private func submit() {
+        guard store.isLoggedIn else { showLogin = true; return }
+        loading = true; error = nil
+        func birthDict(_ pr: BirthProfile) -> [String: Any] {
+            let hourIdx = Calc.branches.firstIndex { pr.hourBranch.hasPrefix($0) } ?? 7
+            if pr.useLunar {
+                return ["calendar": "lunar", "lunarYear": pr.year, "lunarMonth": pr.month,
+                        "lunarDay": pr.day, "lunarLeap": pr.isLeapMonth, "hourBranch": hourIdx]
             }
-            .padding(.horizontal, DS.Spacing.page)
-            .padding(.top, 8)
+            return ["calendar": "solar",
+                    "date": String(format: "%04d-%02d-%02d", pr.year, pr.month, pr.day),
+                    "hourBranch": hourIdx]
         }
-        .background(DS.ColorToken.background)
-        .navigationTitle("合盘")
-        .navigationBarTitleDisplayMode(.inline)
+        let input: [String: Any] = [
+            "question": otherName.isEmpty ? "合盘" : "与\(otherName)合盘",
+            "birth": birthDict(store.profile),
+            "partner": birthDict(other),
+            "relation": "恋人",
+        ]
+        Task { @MainActor in
+            defer { loading = false }
+            do {
+                let r = try await APIClient.shared.divination(school: "hepan", input: input)
+                chart = r.chart.displayText; interpretation = r.interpretation
+            } catch {
+                self.error = (error as? LocalizedError)?.errorDescription ?? "出了点问题，再试一次。"
+            }
+        }
     }
 }
 
@@ -724,92 +779,136 @@ struct ArenaView: View {
 }
 
 struct DreamView: View {
+    @EnvironmentObject private var store: BubuStore
     @State private var dream = ""
     @State private var result: String?
+    @State private var loading = false
+    @State private var error: String?
+    @State private var showLogin = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: DS.Spacing.cardGap) {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("昨晚梦见什么")
-                        .font(DS.FontToken.title)
-                    TextEditor(text: $dream)
-                        .font(DS.FontToken.body)
-                        .frame(minHeight: 110)
-                        .scrollContentBackground(.hidden)
-                        .padding(8)
+                    Text("昨晚梦见什么").font(DS.FontToken.title)
+                    TextEditor(text: $dream).font(DS.FontToken.body)
+                        .frame(minHeight: 110).scrollContentBackground(.hidden).padding(8)
                         .background(Color.primary.opacity(0.04),
-                                    in: RoundedRectangle(cornerRadius: DS.Radius.small,
-                                                         style: .continuous))
+                                    in: RoundedRectangle(cornerRadius: DS.Radius.small, style: .continuous))
                         .accessibilityLabel("输入梦境")
-                    Button {
-                        result = dream.isEmpty
-                            ? "先写下梦，再解。"
-                            : "意象已记录，正式解读走后端。梦是心里的天气，不必当真，也不必不当真。"
-                    } label: {
-                        Text("解梦")
-                            .font(.system(size: 15, weight: .semibold))
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 50)
-                            .background(Color.primary, in: Capsule())
-                            .foregroundStyle(DS.ColorToken.onAccent)
-                    }
-                    .buttonStyle(PressableStyle())
-                }
-                .dsCard()
-                .riseIn(0)
-
+                    Button { submit() } label: {
+                        HStack(spacing: 8) {
+                            if loading { ProgressView().tint(DS.ColorToken.onAccent) }
+                            Text(loading ? "解梦中…" : "解梦")
+                                .font(.system(size: 15, weight: .semibold))
+                        }.frame(maxWidth: .infinity).frame(height: 50)
+                        .background(Color.primary, in: Capsule())
+                        .foregroundStyle(DS.ColorToken.onAccent)
+                    }.buttonStyle(PressableStyle()).disabled(loading)
+                }.dsCard().riseIn(0)
+                if let error { Text(error).foregroundStyle(.red).font(DS.FontToken.sub) }
                 if let result {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("解读")
-                            .font(DS.FontToken.sub)
+                        Text("解读").font(DS.FontToken.sub)
                             .foregroundStyle(DS.ColorToken.textSecondary)
-                        Text(result).font(DS.FontToken.body)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .dsCard()
-                    .riseIn(1)
+                        Text(result).font(DS.FontToken.body).lineSpacing(5)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }.frame(maxWidth: .infinity, alignment: .leading).dsCard().riseIn(1)
                 }
+            }.padding(.horizontal, DS.Spacing.page).padding(.top, 8).padding(.bottom, 36)
+        }.background(DS.ColorToken.background)
+        .navigationTitle("解梦").navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showLogin) { LoginView().environmentObject(store) }
+    }
+
+    private func submit() {
+        let text = dream.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { error = "先写下梦，再解。"; return }
+        guard store.isLoggedIn else { showLogin = true; return }
+        loading = true; error = nil
+        Task { @MainActor in
+            defer { loading = false }
+            do { result = try await APIClient.shared.dream(text) }
+            catch {
+                self.error = (error as? LocalizedError)?.errorDescription ?? "出了点问题，再试一次。"
             }
-            .padding(.horizontal, DS.Spacing.page)
-            .padding(.top, 8)
         }
-        .background(DS.ColorToken.background)
-        .navigationTitle("解梦")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
 struct DatePickView: View {
     @State private var purpose = "搬家"
     private let purposes = ["搬家", "结婚", "开业", "提车", "出行"]
+    @State private var days: [APIClient.DatePickDay] = []
+    @State private var loading = false
+    @State private var error: String?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: DS.Spacing.cardGap) {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("挑个好日子")
-                        .font(DS.FontToken.title)
+                    Text("挑个好日子").font(DS.FontToken.title)
                     HStack(spacing: 8) {
                         ForEach(purposes, id: \.self) { item in
                             FilterPill(text: item, selected: purpose == item) {
                                 purpose = item
+                                Task { await load() }
                             }
                         }
                     }
-                    Text("后端按建除十二神、黄历宜忌挑未来 60 天，接入后出排序。")
-                        .font(DS.FontToken.sub)
-                        .foregroundStyle(DS.ColorToken.textSecondary)
+                    Text("按建除十二神挑未来 60 天，排在前面的更合宜。")
+                        .font(DS.FontToken.sub).foregroundStyle(DS.ColorToken.textSecondary)
+                }.dsCard().riseIn(0)
+                if loading {
+                    LoadingView(message: "挑日子中…").dsCard()
+                } else if let error {
+                    EmptyStateView(icon: "wifi.slash", title: "没拉到", message: error,
+                                   actionTitle: "重试") { Task { await load() } }.dsCard()
+                } else if !days.isEmpty {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(days.enumerated()), id: \.offset) { index, d in
+                            HStack(alignment: .top, spacing: 12) {
+                                Text("\(index + 1)")
+                                    .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                                    .frame(width: 26, height: 26)
+                                    .background(index == 0 ? DS.ColorToken.brandRed
+                                                : Color.primary.opacity(0.05),
+                                                in: Circle())
+                                    .foregroundStyle(index == 0 ? .white : DS.ColorToken.textSecondary)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("\(d.date)\(d.lunar.map { " · \($0)" } ?? "")")
+                                        .font(DS.FontToken.body)
+                                    Text([d.jianchu, d.reason].compactMap { $0 }
+                                            .filter { !$0.isEmpty }.joined(separator: " · "))
+                                        .font(DS.FontToken.sub)
+                                        .foregroundStyle(DS.ColorToken.textSecondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer(minLength: 0)
+                                if let score = d.score {
+                                    Text("\(score)分").font(DS.FontToken.sub)
+                                        .foregroundStyle(DS.ColorToken.brandRed)
+                                }
+                            }.padding(.vertical, 11)
+                            if index < days.count - 1 {
+                                Divider().overlay(DS.ColorToken.separator).padding(.leading, 38)
+                            }
+                        }
+                    }.dsCard().riseIn(1)
                 }
-                .dsCard()
-                .riseIn(0)
-            }
-            .padding(.horizontal, DS.Spacing.page)
-            .padding(.top, 8)
+            }.padding(.horizontal, DS.Spacing.page).padding(.top, 8).padding(.bottom, 36)
+        }.background(DS.ColorToken.background)
+        .navigationTitle("择日").navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+    }
+
+    private func load() async {
+        loading = true; error = nil
+        do { days = try await APIClient.shared.datePick(purpose: purpose) }
+        catch {
+            self.error = (error as? LocalizedError)?.errorDescription ?? "网络不通，稍后再试。"
         }
-        .background(DS.ColorToken.background)
-        .navigationTitle("择日")
-        .navigationBarTitleDisplayMode(.inline)
+        loading = false
     }
 }
 
