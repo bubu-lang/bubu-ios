@@ -6,7 +6,8 @@ import UIKit
 /// 计划页：练功 + 读书都做成 YouVersion 式计划——
 /// 封面图、进度条、天数；下面保留 12 门功课跟练。
 /// 计划列表拉后端 /plans 真数据（每日课 lessons），拉不到用本地 PlanData 兜底；
-/// 进度一律走 BubuStore.planDone 真进度，不造假。
+/// 进度一律走 BubuStore.planDone 真进度，不造假。未登录不显示进度、
+/// 打勾弹登录不记录；练功计时/看视频可未登录。
 struct Plan: Identifiable, Hashable {
     let id: String
     let title: String
@@ -82,10 +83,15 @@ struct PracticeView: View {
         }
     }
 
+    /// 展示用已完成天：未登录一律空（不显示本地旧进度/假进度）。
+    private func visibleDone(_ planId: String) -> Set<Int> {
+        store.isLoggedIn ? store.planDone(planId) : []
+    }
+
     /// 正在进行中的计划优先做大卡，没有就用第一个。
     private var activePlan: Plan? {
         plans.first {
-            let done = store.planDone($0.id).count
+            let done = visibleDone($0.id).count
             return done > 0 && done < $0.days
         } ?? plans.first
     }
@@ -167,7 +173,7 @@ struct PracticeView: View {
     }
 
     private func activePlanCard(_ plan: Plan) -> some View {
-        let done = store.planDone(plan.id)
+        let done = visibleDone(plan.id)
         let nextDay = (1...max(plan.days, 1)).first { !done.contains($0) }
         let todayTitle = nextDay.flatMap { plan.lesson(forDay: $0)?.title } ?? plan.daily
         return NavigationLink {
@@ -184,15 +190,19 @@ struct PracticeView: View {
                     Text(plan.title)
                         .font(DS.FontToken.cardTitle)
                         .foregroundStyle(DS.ColorToken.textPrimary)
-                    Text(done.isEmpty
-                         ? "共 \(plan.days) 天 · 今天：\(todayTitle)"
-                         : "已完成 \(done.count) / \(plan.days) 天 · 今天：\(todayTitle)")
+                    Text(!store.isLoggedIn
+                         ? "共 \(plan.days) 天 · 今天：\(todayTitle) · 登录后记录进度"
+                         : done.isEmpty
+                            ? "共 \(plan.days) 天 · 今天：\(todayTitle)"
+                            : "已完成 \(done.count) / \(plan.days) 天 · 今天：\(todayTitle)")
                         .font(DS.FontToken.sub)
                         .foregroundStyle(DS.ColorToken.textSecondary)
                         .lineLimit(1)
-                    ProgressBar(fraction: plan.days > 0
-                                ? Double(done.count) / Double(plan.days) : 0)
-                        .padding(.top, 3)
+                    if store.isLoggedIn {
+                        ProgressBar(fraction: plan.days > 0
+                                    ? Double(done.count) / Double(plan.days) : 0)
+                            .padding(.top, 3)
+                    }
                 }
                 .padding(16)
             }
@@ -202,11 +212,13 @@ struct PracticeView: View {
             .shadow(color: .black.opacity(0.05), radius: 10, y: 2)
         }
         .buttonStyle(PressableStyle())
-        .accessibilityLabel("\(plan.title)，已完成 \(done.count) 天，共 \(plan.days) 天")
+        .accessibilityLabel(store.isLoggedIn
+                            ? "\(plan.title)，已完成 \(done.count) 天，共 \(plan.days) 天"
+                            : "\(plan.title)，共 \(plan.days) 天，登录后记录进度")
     }
 
     private func planRow(_ plan: Plan) -> some View {
-        let doneCount = store.planDone(plan.id).count
+        let doneCount = visibleDone(plan.id).count
         return HStack(spacing: 16) {
             Image(plan.image)
                 .resizable()
@@ -268,8 +280,10 @@ struct PlanDetailView: View {
     @EnvironmentObject private var store: BubuStore
     /// 从发现页等入口进来时 plan 可能没带 lessons，进详情再拉一次补齐。
     @State private var fetchedLessons: [APIClient.PlanDay] = []
+    @State private var showLogin = false
 
-    private var done: Set<Int> { store.planDone(plan.id) }
+    /// 未登录不显示进度（本地旧记录不外露），打勾弹登录。
+    private var done: Set<Int> { store.isLoggedIn ? store.planDone(plan.id) : [] }
     private var lessons: [APIClient.PlanDay] {
         plan.lessons.isEmpty ? fetchedLessons : plan.lessons
     }
@@ -293,12 +307,24 @@ struct PlanDetailView: View {
                     Text(plan.subtitle)
                         .font(DS.FontToken.body)
                         .foregroundStyle(DS.ColorToken.textSecondary)
-                    Text("已完成 \(done.count) / \(totalDays) 天")
-                        .font(DS.FontToken.sub)
-                        .foregroundStyle(DS.ColorToken.textSecondary)
-                    ProgressBar(fraction: totalDays > 0
-                                ? Double(done.count) / Double(totalDays) : 0)
-                        .padding(.top, 3)
+                    if store.isLoggedIn {
+                        Text("已完成 \(done.count) / \(totalDays) 天")
+                            .font(DS.FontToken.sub)
+                            .foregroundStyle(DS.ColorToken.textSecondary)
+                        ProgressBar(fraction: totalDays > 0
+                                    ? Double(done.count) / Double(totalDays) : 0)
+                            .padding(.top, 3)
+                    } else {
+                        Button {
+                            showLogin = true
+                        } label: {
+                            Text("共 \(totalDays) 天 · 登录后打勾记录进度")
+                                .font(DS.FontToken.sub)
+                                .foregroundStyle(DS.ColorToken.brandRed)
+                        }
+                        .buttonStyle(PressableStyle())
+                        .accessibilityLabel("登录后打勾记录进度")
+                    }
                 }
                 .dsCard()
                 .riseIn(1)
@@ -310,6 +336,10 @@ struct PlanDetailView: View {
                         ForEach(1...totalDays, id: \.self) { day in
                             let lesson = lessons.first { $0.day == day }
                             Button {
+                                guard store.isLoggedIn else {
+                                    showLogin = true
+                                    return
+                                }
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                 withAnimation(.spring(response: 0.35, dampingFraction: 0.65)) {
                                     store.togglePlanDay(plan.id, day)
@@ -373,6 +403,9 @@ struct PlanDetailView: View {
         .background(DS.ColorToken.background)
         .navigationTitle(plan.title)
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showLogin) {
+            LoginView().environmentObject(store)
+        }
         .task { await loadLessonsIfNeeded() }
     }
 
