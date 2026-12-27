@@ -259,7 +259,7 @@ struct ReadingView: View {
                                 } label: {
                                     BookRowView(book: book)
                                 }
-                                .buttonStyle(PressableStyle())
+                                .buttonStyle(.plain)
                                 if book.id != section.books.last?.id {
                                     Divider()
                                         .overlay(DS.ColorToken.separator)
@@ -348,7 +348,7 @@ extension ReadingView {
                               headline: "\(last.bookTitle) · \(last.chapterTitle)",
                               sub: "接着上次读到的地方")
             }
-            .buttonStyle(PressableStyle())
+            .buttonStyle(.plain)
             .accessibilityLabel("继续读\(last.bookTitle)\(last.chapterTitle)")
         } else {
             NavigationLink {
@@ -358,7 +358,7 @@ extension ReadingView {
                               headline: "道德经 · 第一章",
                               sub: "道可道，非常道。")
             }
-            .buttonStyle(PressableStyle())
+            .buttonStyle(.plain)
             .accessibilityLabel("开始读道德经第一章")
         }
     }
@@ -541,7 +541,7 @@ struct BookDetailView: View {
                     chapterRow(title: chapter.title,
                                isLiked: store.isLoggedIn && store.favorites.contains(chapter.id))
                 }
-                .buttonStyle(PressableStyle())
+                .buttonStyle(.plain)
                 if chapter.id != book.chapters.last?.id {
                     Divider().overlay(DS.ColorToken.separator)
                 }
@@ -568,7 +568,7 @@ struct BookDetailView: View {
                         chapterRow(title: chapter.title,
                                    isLiked: store.isLoggedIn && store.favorites.contains(chapter.id))
                     }
-                    .buttonStyle(PressableStyle())
+                    .buttonStyle(.plain)
                     if chapter.id != chapters.last?.id {
                         Divider().overlay(DS.ColorToken.separator)
                     }
