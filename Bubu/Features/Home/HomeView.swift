@@ -2,9 +2,12 @@ import SwiftUI
 import UIKit
 
 /// 今日页：照 YouVersion Home 骨架——
-/// 「今日|朋友」页签 / 问候+连卜 / 每日一卜大图卡 / 引导静心卡 / 人设卡 / 继续计划卡。
-/// 数字全部真数据：点赞数只显示后端 likeCount（拉不到只显示心），
-/// 计划接 /plans + 本地真实进度，静心音频数接 /media；拉不到就隐藏，不造假。
+/// 「今日|朋友」页签 / 问候+连卜（未登录是登录按钮）/ 每日一卜大图卡 /
+/// 引导静心卡 / 人设卡 / 继续计划卡。
+/// build 8：未登录不显示连卜闪电、问候不带昵称；铃铛进通知中心
+/// （未登录弹登录），放大镜进真搜索页（/search）；朋友页签是真好友
+/// （邀请码加好友）；每日一卜只有一个爱心，点赞即收藏。
+/// 数字全部真数据，拉不到就隐藏，不造假。
 @MainActor
 final class HomeViewModel: ObservableObject {
     @Published var liked = false
@@ -47,7 +50,9 @@ final class HomeViewModel: ObservableObject {
 
     @Published var likeError: String?
 
-    func toggleLike() {
+    /// 点赞即收藏：成功后 onChange 回调把状态落进 Store.likedDaily，
+    /// 「我喜欢的」立刻能看到；失败回滚心形与计数。
+    func toggleLike(onChange: ((Bool) -> Void)? = nil) {
         guard let id = remoteDailyID, APIClient.shared.isLoggedIn else { return }
         let wasLiked = liked
         let oldCount = remoteLikeCount
@@ -59,13 +64,15 @@ final class HomeViewModel: ObservableObject {
         withAnimation(.spring(response: 0.35, dampingFraction: 0.45)) {
             heartScale = 1
         }
+        let nowLiked = liked
         Task { @MainActor in
             do {
-                if liked {
+                if nowLiked {
                     try await APIClient.shared.likeDaily(id: id)
                 } else {
                     try await APIClient.shared.unlikeDaily(id: id)
                 }
+                onChange?(nowLiked)
             } catch {
                 liked = wasLiked
                 remoteLikeCount = oldCount
@@ -97,10 +104,11 @@ struct HomeView: View {
     @State private var tab = 0            // 0 今日 / 1 朋友
     @State private var breathing = false  // 每日一卜卡图片呼吸缩放
     @State private var showDailyChapter = false  // 「更多 > 阅读整篇」跳转
-    @State private var showLogin = false        // 未登录点赞时引导登录
+    @State private var showLogin = false        // 未登录点赞/铃铛/朋友时引导登录
     @State private var showCopiedToast = false  // 复制成功提示
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// 问候：未登录（或还没设昵称）只说「下午好」，登录后带真昵称。
     private var greeting: String {
         let hour = Calendar.current.component(.hour, from: Date())
         let word: String
@@ -110,7 +118,10 @@ struct HomeView: View {
         case 14..<18: word = "下午好"
         default: word = "晚上好"
         }
-        return "\(word)，\(store.nickname)"
+        if store.isLoggedIn, !store.nickname.isEmpty {
+            return "\(word)，\(store.nickname)"
+        }
+        return word
     }
 
     var body: some View {
@@ -125,7 +136,7 @@ struct HomeView: View {
                         personaCard.riseIn(4)
                         planCard.riseIn(5)
                     } else {
-                        friendsCard.riseIn(2)
+                        FriendsView(showLogin: $showLogin).riseIn(2)
                     }
                 }
                 .padding(.horizontal, DS.Spacing.page)
@@ -225,7 +236,7 @@ struct HomeView: View {
         }
     }
 
-    // MARK: 问候 + 连卜 + 铃铛
+    // MARK: 问候 + 连卜/登录 + 铃铛 + 搜索
 
     private var greetingRow: some View {
         HStack(alignment: .center) {
@@ -234,44 +245,68 @@ struct HomeView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
             Spacer()
-            Button {
-                if !store.checkedInToday {
-                    withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) { store.checkIn() }
-                }
-            } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: "bolt.fill")
-                        .font(.system(size: 17))
-                        .foregroundStyle(store.checkedInToday
-                                         ? DS.ColorToken.brandRed
-                                         : DS.ColorToken.textSecondary)
-                    Text("\(store.streak)")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(DS.ColorToken.textPrimary)
-                }
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(PressableStyle())
-            .accessibilityLabel(store.checkedInToday
-                                ? "连卜 \(store.streak) 天，今天已卜"
-                                : "连卜 \(store.streak) 天，点一下打卡")
-
-            NavigationLink {
-                NotificationSettingsView()
-            } label: {
-                Image(systemName: "bell")
-                    .font(.system(size: 20))
-                    .foregroundStyle(DS.ColorToken.textPrimary)
-                    .frame(width: 44, height: 44)
+            if store.isLoggedIn {
+                Button {
+                    if !store.checkedInToday {
+                        withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) { store.checkIn() }
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "bolt.fill")
+                            .font(.system(size: 17))
+                            .foregroundStyle(store.checkedInToday
+                                             ? DS.ColorToken.brandRed
+                                             : DS.ColorToken.textSecondary)
+                        Text("\(store.streak)")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(DS.ColorToken.textPrimary)
+                    }
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle())
+                .accessibilityLabel(store.checkedInToday
+                                    ? "连卜 \(store.streak) 天，今天已卜"
+                                    : "连卜 \(store.streak) 天，点一下打卡")
+            } else {
+                // 未登录右上不显示连卜闪电，显示登录按钮。
+                Button {
+                    showLogin = true
+                } label: {
+                    Text("登录")
+                        .font(.system(size: 14, weight: .semibold))
+                        .padding(.horizontal, 18)
+                        .frame(height: 36)
+                        .background(DS.ColorToken.brandRed, in: Capsule())
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(PressableStyle())
+                .accessibilityLabel("登录")
             }
-            .buttonStyle(PressableStyle())
-            .padding(.leading, 4)
-            .accessibilityLabel("通知提醒设置")
+
+            // 铃铛：登录进通知中心，未登录弹登录。
+            if store.isLoggedIn {
+                NavigationLink {
+                    NotificationCenterView()
+                } label: {
+                    bellIcon
+                }
+                .buttonStyle(PressableStyle())
+                .padding(.leading, 4)
+                .accessibilityLabel("通知中心")
+            } else {
+                Button {
+                    showLogin = true
+                } label: {
+                    bellIcon
+                }
+                .buttonStyle(PressableStyle())
+                .padding(.leading, 4)
+                .accessibilityLabel("通知中心，登录后查看")
+            }
 
             NavigationLink {
-                DiscoverView()
+                SearchView()
             } label: {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 20))
@@ -281,9 +316,17 @@ struct HomeView: View {
             }
             .buttonStyle(PressableStyle())
             .padding(.leading, 4)
-            .accessibilityLabel("发现")
+            .accessibilityLabel("搜索")
         }
         .padding(.bottom, 2)
+    }
+
+    private var bellIcon: some View {
+        Image(systemName: "bell")
+            .font(.system(size: 20))
+            .foregroundStyle(DS.ColorToken.textPrimary)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
     }
 
     // MARK: 每日一卜卡（高度约为卡宽 0.7，比 build5 的 1.05 矮约 1/3）
@@ -343,14 +386,22 @@ struct HomeView: View {
         .accessibilityElement(children: .contain)
     }
 
-    /// 卡片底部：左点赞（真接口），右横三点「更多」菜单（阅读整篇/分享/复制）。
+    /// 卡片底部：只有一个爱心点赞（点赞即收藏，进「我喜欢的」），
+    /// 没有其它收藏入口；右横三点「更多」菜单（阅读整篇/分享/复制）。
     private var heroActions: some View {
         HStack(spacing: 0) {
             // 点赞数只显示后端真数；没拉到就只显示「点赞」，不显示假基数。
             // 未登录点赞先引导登录，不本地假装点上。
             Button {
                 if store.isLoggedIn {
-                    viewModel.toggleLike()
+                    viewModel.toggleLike { liked in
+                        if let id = viewModel.remoteDailyID {
+                            store.applyDailyLike(id: id,
+                                                 text: viewModel.daily.line,
+                                                 source: viewModel.daily.source,
+                                                 liked: liked)
+                        }
+                    }
                 } else {
                     showLogin = true
                 }
@@ -364,7 +415,7 @@ struct HomeView: View {
                     scale: viewModel.heartScale)
             }
             .buttonStyle(PressableStyle())
-            .accessibilityLabel(viewModel.liked ? "已点赞" : "点赞每日一卜")
+            .accessibilityLabel(viewModel.liked ? "已喜欢，点此取消" : "喜欢每日一卜")
 
             Spacer()
 
@@ -575,25 +626,966 @@ struct HomeView: View {
         .buttonStyle(PressableStyle())
         .accessibilityLabel("\(header)，\(title)，\(subtitle)")
     }
+}
 
-    // MARK: 朋友页签（真实空状态，不编造动态）
+// MARK: - 通知中心（铃铛，GET /notifications）
 
-    private var friendsCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            SectionHeader(title: "朋友动态")
-            EmptyStateView(icon: "person.2",
-                           title: "还没有朋友动态",
-                           message: "朋友动态还没上线，先邀请朋友一起来卜。")
-            ShareLink(item: "来卜卜一起每日一卜。") {
-                Text("邀请朋友")
+/// 真通知列表：好友请求、合盘结果等后端通知。空状态诚实说没有，
+/// 不编造动态；提醒开关在 NotificationSettingsView（设置里）。
+struct NotificationCenterView: View {
+    @EnvironmentObject private var store: BubuStore
+    @State private var items: [APIClient.NotificationItem] = []
+    @State private var loaded = false
+    @State private var failed = false
+    @State private var showLogin = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: DS.Spacing.cardGap) {
+                if !store.isLoggedIn {
+                    loginGuideCard.riseIn(0)
+                } else if !loaded {
+                    LoadingView(message: "通知加载中…").riseIn(0)
+                } else if failed {
+                    EmptyStateView(icon: "wifi.slash",
+                                   title: "通知没拉到",
+                                   message: "网络不通或服务器开小差，稍后再试。",
+                                   actionTitle: "重试") {
+                        loaded = false
+                        Task { await load() }
+                    }
+                    .dsCard()
+                    .riseIn(0)
+                } else if items.isEmpty {
+                    EmptyStateView(icon: "bell",
+                                   title: "还没有通知",
+                                   message: "好友请求、合盘结果到了会出现在这里。")
+                        .dsCard()
+                        .riseIn(0)
+                } else {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                            notificationRow(item)
+                            if index < items.count - 1 {
+                                Divider()
+                                    .overlay(DS.ColorToken.separator)
+                                    .padding(.leading, 52)
+                            }
+                        }
+                    }
+                    .dsCard()
+                    .riseIn(0)
+                }
+
+                NavigationLink {
+                    NotificationSettingsView()
+                } label: {
+                    HStack(spacing: 14) {
+                        Image(systemName: "bell.badge")
+                            .font(.system(size: 16))
+                            .frame(width: 38, height: 38)
+                            .background(Color.primary.opacity(0.05), in: Circle())
+                            .foregroundStyle(DS.ColorToken.textPrimary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("通知提醒设置")
+                                .font(DS.FontToken.body)
+                                .foregroundStyle(DS.ColorToken.textPrimary)
+                            Text("每日一卜、计划、连卜断签提醒")
+                                .font(DS.FontToken.caption)
+                                .foregroundStyle(DS.ColorToken.textSecondary)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(DS.ColorToken.textSecondary.opacity(0.6))
+                    }
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle())
+                .dsCard()
+                .riseIn(1)
+            }
+            .padding(.horizontal, DS.Spacing.page)
+            .padding(.top, 8)
+            .padding(.bottom, 36)
+        }
+        .background(DS.ColorToken.background)
+        .navigationTitle("通知")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showLogin) {
+            LoginView().environmentObject(store)
+        }
+        .task { await load() }
+        .onChange(of: store.isLoggedIn) { _, loggedIn in
+            if loggedIn {
+                loaded = false
+                Task { await load() }
+            } else {
+                items = []
+                loaded = false
+                failed = false
+            }
+        }
+    }
+
+    private var loginGuideCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            EmptyStateView(icon: "bell",
+                           title: "登录后看通知",
+                           message: "好友请求、合盘结果都跟着账号走。")
+            Button {
+                showLogin = true
+            } label: {
+                Text("登录")
                     .font(.system(size: 14, weight: .semibold))
                     .frame(maxWidth: .infinity)
                     .frame(height: 44)
-                    .background(Color.primary, in: Capsule())
-                    .foregroundStyle(DS.ColorToken.onAccent)
+                    .background(DS.ColorToken.brandRed, in: Capsule())
+                    .foregroundStyle(.white)
             }
-            .accessibilityLabel("邀请朋友一起卜")
+            .buttonStyle(PressableStyle())
+            .accessibilityLabel("登录")
         }
         .dsCard()
+    }
+
+    private func notificationRow(_ item: APIClient.NotificationItem) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            Image(systemName: icon(for: item.kind))
+                .font(.system(size: 16))
+                .frame(width: 38, height: 38)
+                .background(Color.primary.opacity(0.05), in: Circle())
+                .foregroundStyle(DS.ColorToken.textPrimary)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(item.title.isEmpty ? "通知" : item.title)
+                        .font(.system(size: 15, weight: item.read ? .regular : .semibold))
+                        .foregroundStyle(DS.ColorToken.textPrimary)
+                    if !item.read {
+                        Circle()
+                            .fill(DS.ColorToken.brandRed)
+                            .frame(width: 7, height: 7)
+                            .accessibilityLabel("未读")
+                    }
+                    Spacer(minLength: 0)
+                    if let date = item.createdAt {
+                        Text(Self.dateText(date))
+                            .font(DS.FontToken.caption)
+                            .foregroundStyle(DS.ColorToken.textSecondary)
+                    }
+                }
+                if !item.body.isEmpty {
+                    Text(item.body)
+                        .font(DS.FontToken.sub)
+                        .foregroundStyle(DS.ColorToken.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
+                }
+            }
+        }
+        .padding(.vertical, 10)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func icon(for kind: String) -> String {
+        switch kind {
+        case "friend_request", "friend_accepted", "friend": return "person.2"
+        case "compat", "compatibility", "hepan": return "heart"
+        case "daily": return "sun.max"
+        case "plan": return "calendar"
+        case "streak", "checkin": return "bolt"
+        default: return "bell"
+        }
+    }
+
+    private static func dateText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = Calendar.current.isDateInToday(date)
+            ? "HH:mm" : "M月d日"
+        return formatter.string(from: date)
+    }
+
+    private func load() async {
+        guard store.isLoggedIn else { return }
+        do {
+            items = try await APIClient.shared.notifications()
+            failed = false
+        } catch {
+            failed = items.isEmpty
+        }
+        loaded = true
+    }
+}
+
+// MARK: - 搜索（放大镜，GET /search?q=）
+
+/// 真搜索页：搜书 / 计划 / 流派，点结果进对应详情
+/// （书进阅读的书详情、计划进计划详情、流派进占卜详情，
+/// 都在今日页的 NavigationStack 里 push，返回键回搜索）。
+/// 空输入时给发现页入口，发现不丢。
+struct SearchView: View {
+    @EnvironmentObject private var store: BubuStore
+    @State private var query = ""
+    @State private var results: APIClient.SearchResults?
+    @State private var searching = false
+    @State private var failed = false
+    @State private var searchTask: Task<Void, Never>?
+
+    private var keyword: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: DS.Spacing.cardGap) {
+                SearchField(text: $query, prompt: "搜书、计划、流派")
+                    .riseIn(0)
+
+                if keyword.isEmpty {
+                    discoverEntry.riseIn(1)
+                    Text("试试搜「道德经」「八段锦」「塔罗」。")
+                        .font(DS.FontToken.sub)
+                        .foregroundStyle(DS.ColorToken.textSecondary)
+                        .riseIn(2)
+                } else if searching, results == nil {
+                    LoadingView(message: "搜索中…").riseIn(1)
+                } else if failed {
+                    EmptyStateView(icon: "wifi.slash",
+                                   title: "搜索没成功",
+                                   message: "网络不通或服务器开小差，稍后再试。",
+                                   actionTitle: "重试") {
+                        runSearch(keyword)
+                    }
+                    .dsCard()
+                    .riseIn(1)
+                } else if let results {
+                    if results.isEmpty {
+                        EmptyStateView(icon: "magnifyingglass",
+                                       title: "没搜到「\(keyword)」",
+                                       message: "换个词试试，书名、计划名、流派名都能搜。")
+                            .dsCard()
+                            .riseIn(1)
+                    } else {
+                        if !results.books.isEmpty {
+                            booksSection(results.books).riseIn(1)
+                        }
+                        if !results.plans.isEmpty {
+                            plansSection(results.plans).riseIn(2)
+                        }
+                        if !results.schools.isEmpty {
+                            schoolsSection(results.schools).riseIn(3)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, DS.Spacing.page)
+            .padding(.top, 8)
+            .padding(.bottom, 36)
+        }
+        .background(DS.ColorToken.background)
+        .navigationTitle("搜索")
+        .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: query) { _, _ in
+            searchTask?.cancel()
+            let text = keyword
+            guard !text.isEmpty else {
+                results = nil
+                failed = false
+                searching = false
+                return
+            }
+            searchTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                guard !Task.isCancelled else { return }
+                runSearch(text)
+            }
+        }
+    }
+
+    private func runSearch(_ text: String) {
+        searching = true
+        failed = false
+        Task { @MainActor in
+            defer { searching = false }
+            do {
+                let found = try await APIClient.shared.search(text)
+                // 输入已变就丢弃旧结果，不闪错位列表。
+                if keyword == text { results = found }
+            } catch {
+                if keyword == text { failed = true }
+            }
+        }
+    }
+
+    private var discoverEntry: some View {
+        NavigationLink {
+            DiscoverView()
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "safari")
+                    .font(.system(size: 16))
+                    .frame(width: 38, height: 38)
+                    .background(Color.primary.opacity(0.05), in: Circle())
+                    .foregroundStyle(DS.ColorToken.textPrimary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("发现")
+                        .font(DS.FontToken.body)
+                        .foregroundStyle(DS.ColorToken.textPrimary)
+                    Text("按状态找、热门计划、今日擂台")
+                        .font(DS.FontToken.caption)
+                        .foregroundStyle(DS.ColorToken.textSecondary)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(DS.ColorToken.textSecondary.opacity(0.6))
+            }
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle())
+        .dsCard()
+        .accessibilityLabel("发现")
+    }
+
+    private func booksSection(_ books: [APIClient.SearchBook]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SectionHeader(title: "书").padding(.bottom, 2)
+            ForEach(Array(books.enumerated()), id: \.element.id) { index, book in
+                NavigationLink {
+                    BookDetailView(book: book.remoteBook)
+                } label: {
+                    HStack(spacing: 14) {
+                        BookCoverView(title: book.title, coverID: book.id,
+                                      width: 36, height: 48)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(book.title)
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(DS.ColorToken.textPrimary)
+                                .lineLimit(1)
+                            if let author = book.author, !author.isEmpty {
+                                Text(author)
+                                    .font(DS.FontToken.caption)
+                                    .foregroundStyle(DS.ColorToken.textSecondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                        chevron
+                    }
+                    .padding(.vertical, 10)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle())
+                .accessibilityLabel("书：\(book.title)")
+                if index < books.count - 1 { rowDivider }
+            }
+        }
+        .dsCard()
+    }
+
+    private func plansSection(_ plans: [APIClient.SearchPlan]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SectionHeader(title: "计划").padding(.bottom, 2)
+            ForEach(Array(plans.enumerated()), id: \.element.id) { index, plan in
+                NavigationLink {
+                    PlanDetailView(plan: Plan(remote: plan.remotePlan))
+                } label: {
+                    HStack(spacing: 14) {
+                        Image(systemName: "calendar")
+                            .font(.system(size: 16))
+                            .frame(width: 38, height: 38)
+                            .background(Color.primary.opacity(0.05), in: Circle())
+                            .foregroundStyle(DS.ColorToken.textPrimary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(plan.title)
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(DS.ColorToken.textPrimary)
+                                .lineLimit(1)
+                            if !planDetail(plan).isEmpty {
+                                Text(planDetail(plan))
+                                    .font(DS.FontToken.caption)
+                                    .foregroundStyle(DS.ColorToken.textSecondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                        chevron
+                    }
+                    .padding(.vertical, 10)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle())
+                .accessibilityLabel("计划：\(plan.title)")
+                if index < plans.count - 1 { rowDivider }
+            }
+        }
+        .dsCard()
+    }
+
+    private func planDetail(_ plan: APIClient.SearchPlan) -> String {
+        [plan.days.map { "\($0) 天" }, plan.subtitle]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+    }
+
+    private func schoolsSection(_ schools: [APIClient.SearchSchool]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SectionHeader(title: "流派").padding(.bottom, 2)
+            ForEach(Array(schools.enumerated()), id: \.element.id) { index, item in
+                NavigationLink {
+                    SchoolDetailView(school: item.school)
+                } label: {
+                    HStack(spacing: 14) {
+                        Text(String(item.school.name.prefix(1)))
+                            .font(.system(size: 15, weight: .semibold, design: .serif))
+                            .frame(width: 38, height: 38)
+                            .background(Color.primary.opacity(0.05), in: Circle())
+                            .foregroundStyle(DS.ColorToken.textPrimary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.school.name)
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(DS.ColorToken.textPrimary)
+                                .lineLimit(1)
+                            if !item.school.tagline.isEmpty {
+                                Text(item.school.tagline)
+                                    .font(DS.FontToken.caption)
+                                    .foregroundStyle(DS.ColorToken.textSecondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                        chevron
+                    }
+                    .padding(.vertical, 10)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle())
+                .accessibilityLabel("流派：\(item.school.name)")
+                if index < schools.count - 1 { rowDivider }
+            }
+        }
+        .dsCard()
+    }
+
+    private var chevron: some View {
+        Image(systemName: "chevron.right")
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(DS.ColorToken.textSecondary.opacity(0.6))
+    }
+
+    private var rowDivider: some View {
+        Divider()
+            .overlay(DS.ColorToken.separator)
+            .padding(.leading, 52)
+    }
+}
+
+// MARK: - 朋友页签（GET/POST/DELETE /friends）
+
+/// 真好友：未登录登录引导；登录后好友列表 + 我的邀请码（复制/分享）
+/// + 输入邀请码加好友 + 待处理请求接受/拒绝 + 合盘记录入口。
+/// 没有好友时显示邀请卡，不编造动态。
+struct FriendsView: View {
+    @EnvironmentObject private var store: BubuStore
+    @Binding var showLogin: Bool
+    @State private var friends: [APIClient.Friend] = []
+    @State private var loaded = false
+    @State private var failed = false
+    @State private var inviteInput = ""
+    @State private var message: String?
+    @State private var busy = false
+    @State private var copiedCode = false
+
+    private var accepted: [APIClient.Friend] { friends.filter(\.isAccepted) }
+    private var incoming: [APIClient.Friend] {
+        friends.filter { $0.isPending && $0.isIncoming }
+    }
+    private var outgoing: [APIClient.Friend] {
+        friends.filter { $0.isPending && !$0.isIncoming }
+    }
+    private var friendRows: [APIClient.Friend] { accepted + outgoing }
+
+    var body: some View {
+        Group {
+            if !store.isLoggedIn {
+                loginGuide
+            } else {
+                VStack(alignment: .leading, spacing: DS.Spacing.cardGap) {
+                    if !incoming.isEmpty {
+                        incomingCard
+                    }
+                    if accepted.isEmpty && outgoing.isEmpty && incoming.isEmpty {
+                        inviteEmptyCard
+                    } else if !accepted.isEmpty || !outgoing.isEmpty {
+                        friendsCard
+                    }
+                    inviteCodeCard
+                    addFriendCard
+                    compatEntry
+                    if failed {
+                        Text("好友列表没拉到，网络恢复后下拉重试。")
+                            .font(DS.FontToken.sub)
+                            .foregroundStyle(.red)
+                    }
+                    if let message {
+                        Text(message)
+                            .font(DS.FontToken.sub)
+                            .foregroundStyle(DS.ColorToken.textSecondary)
+                            .accessibilityLabel("提示：\(message)")
+                    }
+                }
+            }
+        }
+        .task { await load() }
+        .onChange(of: store.isLoggedIn) { _, loggedIn in
+            if loggedIn {
+                loaded = false
+                Task { await load() }
+            } else {
+                friends = []
+                loaded = false
+                failed = false
+                message = nil
+            }
+        }
+    }
+
+    private var loginGuide: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            EmptyStateView(icon: "person.2",
+                           title: "登录后加好友",
+                           message: "好友、邀请码、合盘记录都跟着账号走。")
+            Button {
+                showLogin = true
+            } label: {
+                Text("登录")
+                    .font(.system(size: 14, weight: .semibold))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(DS.ColorToken.brandRed, in: Capsule())
+                    .foregroundStyle(.white)
+            }
+            .buttonStyle(PressableStyle())
+            .accessibilityLabel("登录")
+        }
+        .dsCard()
+    }
+
+    private var inviteEmptyCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            EmptyStateView(icon: "person.2",
+                           title: "还没有好友",
+                           message: "把邀请码发给朋友，或者输入朋友的邀请码加好友。")
+            if !loaded {
+                LoadingView(message: "好友加载中…")
+            }
+        }
+        .dsCard()
+    }
+
+    private var incomingCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SectionHeader(title: "好友请求").padding(.bottom, 2)
+            ForEach(Array(incoming.enumerated()), id: \.element.id) { index, friend in
+                HStack(spacing: 14) {
+                    AvatarView(avatarUrl: friend.avatarUrl ?? "",
+                               nickname: friend.nickname ?? "", size: 44)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(displayName(friend))
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(DS.ColorToken.textPrimary)
+                            .lineLimit(1)
+                        Text("想加你为好友")
+                            .font(DS.FontToken.caption)
+                            .foregroundStyle(DS.ColorToken.textSecondary)
+                    }
+                    Spacer(minLength: 0)
+                    Button {
+                        respond(friend, accept: true)
+                    } label: {
+                        Text("接受")
+                            .font(.system(size: 13, weight: .semibold))
+                            .padding(.horizontal, 16)
+                            .frame(height: 34)
+                            .background(DS.ColorToken.brandRed, in: Capsule())
+                            .foregroundStyle(.white)
+                    }
+                    .buttonStyle(PressableStyle())
+                    .disabled(busy)
+                    .accessibilityLabel("接受\(displayName(friend))的好友请求")
+                    Button {
+                        respond(friend, accept: false)
+                    } label: {
+                        Text("拒绝")
+                            .font(.system(size: 13, weight: .semibold))
+                            .padding(.horizontal, 16)
+                            .frame(height: 34)
+                            .background(Color.primary.opacity(0.05), in: Capsule())
+                            .foregroundStyle(DS.ColorToken.textPrimary)
+                    }
+                    .buttonStyle(PressableStyle())
+                    .disabled(busy)
+                    .accessibilityLabel("拒绝\(displayName(friend))的好友请求")
+                }
+                .padding(.vertical, 10)
+                if index < incoming.count - 1 { rowDivider }
+            }
+        }
+        .dsCard()
+    }
+
+    private var friendsCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SectionHeader(title: "我的好友").padding(.bottom, 2)
+            ForEach(Array(friendRows.enumerated()), id: \.element.id) { index, friend in
+                HStack(spacing: 14) {
+                    AvatarView(avatarUrl: friend.avatarUrl ?? "",
+                               nickname: friend.nickname ?? "", size: 44)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(displayName(friend))
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(DS.ColorToken.textPrimary)
+                            .lineLimit(1)
+                        Text(friend.isAccepted ? "好友" : "请求已发送，等对方接受")
+                            .font(DS.FontToken.caption)
+                            .foregroundStyle(DS.ColorToken.textSecondary)
+                    }
+                    Spacer(minLength: 0)
+                    if friend.isAccepted {
+                        NavigationLink {
+                            CompatRecordsView()
+                        } label: {
+                            Text("合盘")
+                                .font(.system(size: 13, weight: .semibold))
+                                .padding(.horizontal, 16)
+                                .frame(height: 34)
+                                .background(Color.primary.opacity(0.05), in: Capsule())
+                                .foregroundStyle(DS.ColorToken.textPrimary)
+                        }
+                        .buttonStyle(PressableStyle())
+                        .accessibilityLabel("与\(displayName(friend))合盘记录")
+                    }
+                }
+                .padding(.vertical, 10)
+                if index < friendRows.count - 1 { rowDivider }
+            }
+        }
+        .dsCard()
+    }
+
+    private var inviteCodeCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeader(title: "我的邀请码")
+            if store.inviteCode.isEmpty {
+                Text("邀请码还没拉到，联网后重新进入这一页。")
+                    .font(DS.FontToken.sub)
+                    .foregroundStyle(DS.ColorToken.textSecondary)
+            } else {
+                HStack(spacing: 12) {
+                    Text(store.inviteCode)
+                        .font(.system(size: 22, weight: .bold, design: .monospaced))
+                        .foregroundStyle(DS.ColorToken.textPrimary)
+                        .textSelection(.enabled)
+                    Spacer(minLength: 0)
+                    Button {
+                        UIPasteboard.general.string = store.inviteCode
+                        copiedCode = true
+                        Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 1_600_000_000)
+                            copiedCode = false
+                        }
+                    } label: {
+                        Text(copiedCode ? "已复制" : "复制")
+                            .font(.system(size: 13, weight: .semibold))
+                            .padding(.horizontal, 16)
+                            .frame(height: 34)
+                            .background(Color.primary.opacity(0.05), in: Capsule())
+                            .foregroundStyle(DS.ColorToken.textPrimary)
+                    }
+                    .buttonStyle(PressableStyle())
+                    .accessibilityLabel("复制邀请码")
+                    ShareLink(item: "来卜卜一起每日一卜，我的邀请码是 \(store.inviteCode)，在朋友页输入就能加我。") {
+                        Text("分享")
+                            .font(.system(size: 13, weight: .semibold))
+                            .padding(.horizontal, 16)
+                            .frame(height: 34)
+                            .background(Color.primary, in: Capsule())
+                            .foregroundStyle(DS.ColorToken.onAccent)
+                    }
+                    .accessibilityLabel("分享邀请码")
+                }
+                Text("朋友在卜卜朋友页输入邀请码，就能加你为好友。")
+                    .font(DS.FontToken.caption)
+                    .foregroundStyle(DS.ColorToken.textSecondary)
+            }
+        }
+        .dsCard()
+    }
+
+    private var addFriendCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeader(title: "加好友")
+            HStack(spacing: 10) {
+                TextField("输入朋友的邀请码", text: $inviteInput)
+                    .font(DS.FontToken.body)
+                    .autocapitalization(.characters)
+                    .autocorrectionDisabled()
+                    .submitLabel(.done)
+                    .padding(.horizontal, 14)
+                    .frame(height: 44)
+                    .background(Color.primary.opacity(0.04),
+                                in: RoundedRectangle(cornerRadius: DS.Radius.small,
+                                                     style: .continuous))
+                    .accessibilityLabel("朋友的邀请码")
+                Button {
+                    addFriend()
+                } label: {
+                    Text("添加")
+                        .font(.system(size: 14, weight: .semibold))
+                        .padding(.horizontal, 20)
+                        .frame(height: 44)
+                        .background(DS.ColorToken.brandRed, in: Capsule())
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(PressableStyle())
+                .disabled(busy || inviteInput.trimmingCharacters(
+                    in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityLabel("用邀请码加好友")
+            }
+        }
+        .dsCard()
+    }
+
+    private var compatEntry: some View {
+        NavigationLink {
+            CompatRecordsView()
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "heart")
+                    .font(.system(size: 16))
+                    .frame(width: 38, height: 38)
+                    .background(Color.primary.opacity(0.05), in: Circle())
+                    .foregroundStyle(DS.ColorToken.textPrimary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("合盘记录")
+                        .font(DS.FontToken.body)
+                        .foregroundStyle(DS.ColorToken.textPrimary)
+                    Text("和朋友的合盘都收在这里")
+                        .font(DS.FontToken.caption)
+                        .foregroundStyle(DS.ColorToken.textSecondary)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(DS.ColorToken.textSecondary.opacity(0.6))
+            }
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle())
+        .dsCard()
+        .accessibilityLabel("合盘记录")
+    }
+
+    private var rowDivider: some View {
+        Divider()
+            .overlay(DS.ColorToken.separator)
+            .padding(.leading, 58)
+    }
+
+    private func displayName(_ friend: APIClient.Friend) -> String {
+        let name = friend.nickname?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return name.isEmpty ? "卜卜用户" : name
+    }
+
+    private func load() async {
+        guard store.isLoggedIn else { return }
+        if store.inviteCode.isEmpty { store.syncRemote() }
+        do {
+            friends = try await APIClient.shared.friends()
+            failed = false
+        } catch {
+            failed = friends.isEmpty
+        }
+        loaded = true
+    }
+
+    private func addFriend() {
+        let code = inviteInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !code.isEmpty, !busy else { return }
+        busy = true
+        message = nil
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                try await APIClient.shared.addFriend(inviteCode: code)
+                inviteInput = ""
+                message = "请求已发送，等对方接受。"
+                await load()
+            } catch {
+                message = (error as? LocalizedError)?.errorDescription
+                    ?? "没加上，检查邀请码再试。"
+            }
+        }
+    }
+
+    private func respond(_ friend: APIClient.Friend, accept: Bool) {
+        guard !busy else { return }
+        busy = true
+        message = nil
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                if accept {
+                    try await APIClient.shared.acceptFriend(id: friend.userId)
+                    message = "已和\(displayName(friend))成为好友。"
+                } else {
+                    try await APIClient.shared.removeFriend(id: friend.userId)
+                    message = "已拒绝\(displayName(friend))的请求。"
+                }
+                await load()
+            } catch {
+                message = (error as? LocalizedError)?.errorDescription
+                    ?? "没处理上，再试一次。"
+            }
+        }
+    }
+}
+
+// MARK: - 合盘记录（GET /compat-records）
+
+struct CompatRecordsView: View {
+    @EnvironmentObject private var store: BubuStore
+    @State private var records: [APIClient.CompatRecord] = []
+    @State private var loaded = false
+    @State private var failed = false
+    @State private var showLogin = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: DS.Spacing.cardGap) {
+                if !store.isLoggedIn {
+                    VStack(alignment: .leading, spacing: 12) {
+                        EmptyStateView(icon: "heart",
+                                       title: "登录后看合盘记录",
+                                       message: "合盘记录跟着账号走。")
+                        Button {
+                            showLogin = true
+                        } label: {
+                            Text("登录")
+                                .font(.system(size: 14, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 44)
+                                .background(DS.ColorToken.brandRed, in: Capsule())
+                                .foregroundStyle(.white)
+                        }
+                        .buttonStyle(PressableStyle())
+                        .accessibilityLabel("登录")
+                    }
+                    .dsCard()
+                    .riseIn(0)
+                } else if !loaded {
+                    LoadingView(message: "合盘记录加载中…").riseIn(0)
+                } else if failed {
+                    EmptyStateView(icon: "wifi.slash",
+                                   title: "合盘记录没拉到",
+                                   message: "网络不通或服务器开小差，稍后再试。",
+                                   actionTitle: "重试") {
+                        loaded = false
+                        Task { await load() }
+                    }
+                    .dsCard()
+                    .riseIn(0)
+                } else if records.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        EmptyStateView(icon: "heart",
+                                       title: "还没有合盘记录",
+                                       message: "去占卜页的合盘填两个人的生日，卜完会收在这里。")
+                        if let hepan = SeedData.schools.first(where: { $0.id == "hepan" }) {
+                            NavigationLink {
+                                SchoolDetailView(school: hepan)
+                            } label: {
+                                Text("去合盘")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 44)
+                                    .background(Color.primary, in: Capsule())
+                                    .foregroundStyle(DS.ColorToken.onAccent)
+                            }
+                            .buttonStyle(PressableStyle())
+                            .accessibilityLabel("去合盘")
+                        }
+                    }
+                    .dsCard()
+                    .riseIn(0)
+                } else {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(records.enumerated()), id: \.element.id) { index, record in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 8) {
+                                    Text(record.partnerName?.isEmpty == false
+                                         ? "与\(record.partnerName!)合盘" : "合盘")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(DS.ColorToken.textPrimary)
+                                    Spacer(minLength: 0)
+                                    if let date = record.createdAt {
+                                        Text(Self.dateText(date))
+                                            .font(DS.FontToken.caption)
+                                            .foregroundStyle(DS.ColorToken.textSecondary)
+                                    }
+                                }
+                                if let interpretation = record.interpretation,
+                                   !interpretation.isEmpty {
+                                    Text(interpretation)
+                                        .font(DS.FontToken.sub)
+                                        .foregroundStyle(DS.ColorToken.textSecondary)
+                                        .lineLimit(3)
+                                        .multilineTextAlignment(.leading)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            .padding(.vertical, 10)
+                            if index < records.count - 1 {
+                                Divider().overlay(DS.ColorToken.separator)
+                            }
+                        }
+                    }
+                    .dsCard()
+                    .riseIn(0)
+                }
+            }
+            .padding(.horizontal, DS.Spacing.page)
+            .padding(.top, 8)
+            .padding(.bottom, 36)
+        }
+        .background(DS.ColorToken.background)
+        .navigationTitle("合盘记录")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showLogin) {
+            LoginView().environmentObject(store)
+        }
+        .task { await load() }
+    }
+
+    private static func dateText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "M月d日 HH:mm"
+        return formatter.string(from: date)
+    }
+
+    private func load() async {
+        guard store.isLoggedIn else { return }
+        do {
+            records = try await APIClient.shared.compatRecords()
+            failed = false
+        } catch {
+            failed = records.isEmpty
+        }
+        loaded = true
     }
 }
