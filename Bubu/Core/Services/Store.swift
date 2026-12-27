@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 
 /// 账号状态（build 8 原则）：
-/// - 未登录不能做记录数据的事：好运/打卡/收藏/计划进度/最近阅读/
+/// - 未登录不能做记录数据的事：好运/打卡/喜欢/计划进度/最近阅读/
 ///   昵称/头像/生日档案全部为空或 0，init 时直接清掉旧 UserDefaults，
 ///   不拿旧本地数据冒充；记录类方法未登录直接 return（UI 层弹登录）。
 /// - 数据存账号：登录后 syncRemote 拉 /me + favorites + planProgress
@@ -13,9 +13,9 @@ import SwiftUI
 final class BubuStore: ObservableObject {
     @Published var luck: Int { didSet { persist(luck, "luck") } }
     @Published var checkinDays: Set<String> { didSet { persist(Array(checkinDays), "checkins") } }
-    /// 章节收藏 chapterId 集合（kind=chapter）；每日一卜点赞在 likedDaily。
+    /// 章节喜欢 chapterId 集合（kind=chapter）；每日一卜点赞在 likedDaily。
     @Published var favorites: Set<String> { didSet { persist(Array(favorites), "favorites") } }
-    /// 每日一卜点赞（kind=daily 收藏，带 text/source），「我喜欢的」数据源。
+    /// 每日一卜点赞（kind=daily 喜欢，带 text/source），「我喜欢的」数据源。
     @Published var likedDaily: [APIClient.Favorite] = []
     @Published var profile: BirthProfile { didSet { profileDidChange() } }
     /// 真昵称，未登录/未设置为空字符串，不再用「卜友」冒充。
@@ -34,7 +34,7 @@ final class BubuStore: ObservableObject {
     @Published var planProgress: [String: [Int]] { didSet { saveJSON(planProgress, "planProgress") } }
     /// 最近阅读（bookId/chapterId/标题），继续读卡用；未登录不记录。
     @Published var lastRead: [String: String] { didSet { saveJSON(lastRead, "lastRead") } }
-    /// 收藏章节的展示信息（chapterId -> "书名|章名|bookId"），离线也能显示。
+    /// 喜欢章节的展示信息（chapterId -> "书名|章名|bookId"），离线也能显示。
     @Published var favoriteMeta: [String: String] { didSet { saveJSON(favoriteMeta, "favoriteMeta") } }
     /// 后端统计（登录后拉 /me）。
     @Published var remoteStats: APIClient.MeStats?
@@ -343,7 +343,7 @@ final class BubuStore: ObservableObject {
         }
     }
 
-    // MARK: 收藏 / 点赞（点赞即收藏）
+    // MARK: 喜欢（点赞即喜欢）
 
     func toggleFavorite(_ id: String) {
         guard isLoggedIn else { return }
@@ -382,7 +382,7 @@ final class BubuStore: ObservableObject {
     // MARK: 退出（全清）
 
     /// 退出账号：清 session token + 全部本地账号数据，回到未登录态，
-    /// 界面（@Published）立即刷新。包括好运、打卡、收藏与点赞、
+    /// 界面（@Published）立即刷新。包括好运、打卡、喜欢、
     /// 计划进度、最近阅读、昵称、头像、邀请码、生日档案、后端统计。
     /// 不清设备偏好：通知提醒开关/时间、推送 token 缓存都保留。
     /// 账号里的数据重新登录后 syncRemote 全量拉回。

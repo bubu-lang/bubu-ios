@@ -349,8 +349,8 @@ struct APIClient {
     }
     struct BattlesResponse: Decodable { let battles: [Battle] }
 
-    /// 收藏一条：kind=chapter 是章节收藏；kind=daily 是每日一卜点赞
-    /// （点赞即收藏，build 8），daily 带 text/source 供「我喜欢的」直接展示。
+    /// 喜欢一条：kind=chapter 是章节喜欢；kind=daily 是每日一卜点赞
+    /// （点赞即喜欢，build 8），daily 带 text/source 供「我喜欢的」直接展示。
     struct Favorite: Decodable, Identifiable, Hashable {
         let id: String; let kind: String; let refId: String
         let bookId: String?; let bookTitle: String?; let chapterTitle: String?
@@ -504,11 +504,11 @@ struct APIClient {
         let r: ReadingsResponse = try await request("readings", auth: true); return r.readings
     }
 
-    // MARK: 阅读页：高亮 / 笔记 / 书签（build 6）
+    // MARK: 阅读页：高亮 / 笔记
     //
     // 契约：POST/GET/DELETE /highlights {bookId,chapterId,quote,color}、
-    //       POST/GET/DELETE /notes {bookId,chapterId,body}、
-    //       POST/GET/DELETE /bookmarks {bookId,chapterId}，均需登录。
+    //       POST/GET/DELETE /notes {bookId,chapterId,body}，均需登录。
+    // 喜欢只有爱心（/favorites），没有第二个入口（build 11）。
     // 后端与前端并行开发，解码做容错：字段 camelCase / snake_case 都认，
     // id 数字或字符串都认，POST 返回新建对象或 {ok:true} 都认。
     // DELETE 与 /favorites 同风格：同路径 + body 标识要删的那条（带 id 时一并带上）。
@@ -654,47 +654,6 @@ struct APIClient {
         }
     }
 
-    struct Bookmark: Decodable, Identifiable, Hashable {
-        let id: String
-        let bookId: String
-        let chapterId: String
-
-        enum CodingKeys: String, CodingKey {
-            case id
-            case bookId, chapterId
-            case bookIdSnake = "book_id"
-            case chapterIdSnake = "chapter_id"
-        }
-
-        init(id: String, bookId: String, chapterId: String) {
-            self.id = id
-            self.bookId = bookId
-            self.chapterId = chapterId
-        }
-
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            id = APIClient.flexibleString(c, [.id])
-            bookId = APIClient.flexibleString(c, [.bookId, .bookIdSnake])
-            chapterId = APIClient.flexibleString(c, [.chapterId, .chapterIdSnake])
-        }
-    }
-    struct BookmarksResponse: Decodable { let bookmarks: [Bookmark] }
-    struct BookmarkResponse: Decodable {
-        let bookmark: Bookmark?
-        enum CodingKeys: String, CodingKey { case bookmark }
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            if let nested = (try? c.decodeIfPresent(Bookmark.self, forKey: .bookmark)) ?? nil, !nested.chapterId.isEmpty {
-                bookmark = nested
-            } else if let flat = try? Bookmark(from: decoder), !flat.chapterId.isEmpty {
-                bookmark = flat
-            } else {
-                bookmark = nil
-            }
-        }
-    }
-
     /// query 值转义（id 一般是简单字符串，仍做防御）。
     private func queryValue(_ value: String) -> String {
         var allowed = CharacterSet.urlQueryAllowed
@@ -760,27 +719,6 @@ struct APIClient {
                                    "body": note.body]
         if !note.id.isEmpty { body["id"] = note.id }
         let _: OkResponse = try await request("notes", method: "DELETE",
-                                              body: body, auth: true)
-    }
-
-    /// 本书全部书签（目录里标书签要用整本书的，不只本章）。
-    func bookmarks(bookId: String) async throws -> [Bookmark] {
-        let r: BookmarksResponse = try await request(
-            "bookmarks?bookId=\(queryValue(bookId))", auth: true)
-        return r.bookmarks
-    }
-
-    func addBookmark(bookId: String, chapterId: String) async throws -> Bookmark? {
-        let r: BookmarkResponse = try await request(
-            "bookmarks", method: "POST",
-            body: ["bookId": bookId, "chapterId": chapterId], auth: true)
-        return r.bookmark
-    }
-
-    func deleteBookmark(bookId: String, chapterId: String, id: String = "") async throws {
-        var body: [String: Any] = ["bookId": bookId, "chapterId": chapterId]
-        if !id.isEmpty { body["id"] = id }
-        let _: OkResponse = try await request("bookmarks", method: "DELETE",
                                               body: body, auth: true)
     }
 
