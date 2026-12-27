@@ -825,6 +825,21 @@ final class SpeechController: NSObject, ObservableObject, AVSpeechSynthesizerDel
     }
 }
 
+/// 原文 / 白话 / 对照（build 9）：对照 = 原文 + 白话附在后面（原有样子）；
+/// 白话模式只显示白话，高亮锚点基于原文，故白话下禁用选字高亮，
+/// 切回原文/对照高亮原样恢复。
+private enum ReadingTextMode: String, CaseIterable {
+    case original, plain, both
+
+    var title: String {
+        switch self {
+        case .original: return "原文"
+        case .plain: return "白话"
+        case .both: return "对照"
+        }
+    }
+}
+
 struct ChapterView: View {
     private let bookId: String
     private let bookTitle: String
@@ -840,6 +855,8 @@ struct ChapterView: View {
     @AppStorage("reading.theme") private var themeRaw: String = ReadingTheme.white.rawValue
     /// 简/繁：simp 简体（默认，后端 OpenCC 转换）/ trad 繁体原文。
     @AppStorage("reading.script") private var scriptRaw: String = "simp"
+    /// 原文/白话/对照，默认对照（保持原有「原文+白话段」样子）。
+    @AppStorage("reading.textMode") private var textModeRaw: String = ReadingTextMode.both.rawValue
 
     @State private var original: String?
     @State private var plain: String?
@@ -934,6 +951,17 @@ struct ChapterView: View {
     private var isLocal: Bool { !localChapters.isEmpty }
     private var theme: ReadingTheme { ReadingTheme(rawValue: themeRaw) ?? .white }
     private var originalText: String { original ?? "" }
+    /// 本章有没有白话。没有就不给假开关，显示「白话生成中」。
+    private var hasPlain: Bool {
+        !(plain?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
+    private var textMode: ReadingTextMode {
+        ReadingTextMode(rawValue: textModeRaw) ?? .both
+    }
+    /// 实际显示模式：白话没生成好时一律原文。
+    private var effectiveMode: ReadingTextMode {
+        hasPlain ? textMode : .original
+    }
     /// 喜欢（爱心）状态：未登录永远不亮，旧版本地记录不外露。
     private var isLiked: Bool {
         store.isLoggedIn && !resolvedChapterId.isEmpty
@@ -1060,8 +1088,10 @@ struct ChapterView: View {
     }
 
     /// 整章富文本（单个 UITextView 渲染，TextKit 按视口增量布局）：
-    /// 正文 + 高亮底色（按锚点精确涂一处）+ 笔记引文下划线 + 白话段。
-    /// 只在内容/字号/行距/主题/高亮变化时由 ChapterTextView 重建。
+    /// 按模式渲染——原文：正文 + 高亮底色 + 笔记下划线；
+    /// 对照：原文部分同上，白话附在后面；白话：只白话，
+    /// 不涂高亮（锚点在原文上），选字高亮禁用，切回即恢复。
+    /// 只在内容/字号/行距/主题/高亮/模式变化时由 ChapterTextView 重建。
     private func attributedChapter() -> NSAttributedString {
         let size = CGFloat(fontSize)
         let style = NSMutableParagraphStyle()
@@ -1075,6 +1105,16 @@ struct ChapterView: View {
             font = UIFont(descriptor: descriptor, size: size)
         } else {
             font = baseFont
+        }
+        if effectiveMode == .plain, let plain {
+            let plainStyle = NSMutableParagraphStyle()
+            plainStyle.lineSpacing = CGFloat(lineSpacing)
+            plainStyle.paragraphSpacing = size * 0.7
+            return NSAttributedString(string: plain, attributes: [
+                .font: UIFont.systemFont(ofSize: size),
+                .foregroundColor: theme.uiText,
+                .paragraphStyle: plainStyle,
+            ])
         }
         let result = NSMutableAttributedString(string: originalText, attributes: [
             .font: font,
@@ -1103,8 +1143,7 @@ struct ChapterView: View {
                                     range: range)
             }
         }
-        if let plain,
-           !plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if effectiveMode == .both, let plain, hasPlain {
             let plainStyle = NSMutableParagraphStyle()
             plainStyle.lineSpacing = CGFloat(lineSpacing) * 0.7
             plainStyle.paragraphSpacing = size * 0.5
@@ -1136,6 +1175,13 @@ struct ChapterView: View {
                     .padding(.top, 10)
                     .padding(.bottom, 8)
                     .transition(.move(edge: .top).combined(with: .opacity))
+                // 原文/白话/对照切换（独立于标题的开目录手势）。
+                if original != nil {
+                    textModePicker
+                        .padding(.horizontal, DS.Spacing.page)
+                        .padding(.bottom, 8)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
             }
             chapterContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1177,7 +1223,9 @@ struct ChapterView: View {
             ReadingSettingsView(fontSize: $fontSize,
                                 lineSpacing: $lineSpacing,
                                 themeRaw: $themeRaw,
-                                scriptRaw: $scriptRaw)
+                                scriptRaw: $scriptRaw,
+                                textModeRaw: $textModeRaw,
+                                hasPlain: hasPlain)
         }
         .sheet(isPresented: $showToc) {
             ChapterTocView(bookTitle: bookTitle,
@@ -1232,6 +1280,15 @@ struct ChapterView: View {
             if !Task.isCancelled { toast = nil }
         }
         .task { await loadInitial() }
+        .onChange(of: textModeRaw) { _, newValue in
+            // 切模式清选区/高亮操作条：锚点只对原文有效，
+            // 切回原文/对照时高亮按原锚点重新涂上。
+            clearSelection()
+            activeHighlight = nil
+            if ReadingTextMode(rawValue: newValue) == .plain, hasPlain {
+                toast = "白话模式下不能选字高亮，切回原文即可"
+            }
+        }
         .onChange(of: scriptRaw) { _, _ in
             // 简/繁切换：远程章节按新 script 重拉正文与目录标题。
             guard !isLocal, didInitialLoad else { return }
@@ -1310,7 +1367,9 @@ struct ChapterView: View {
 
             Menu {
                 Button {
-                    speech.toggle(text: originalText)
+                    // 白话模式朗读白话，其余朗读原文。
+                    speech.toggle(text: effectiveMode == .plain
+                                  ? (plain ?? originalText) : originalText)
                 } label: {
                     Label(speech.speaking ? "停止朗读" : "听这一章",
                           systemImage: speech.speaking ? "stop.fill" : "play.fill")
@@ -1388,6 +1447,50 @@ struct ChapterView: View {
         .accessibilityAddTraits(.isButton)
     }
 
+    /// 原文/白话/对照分段切换。白话没生成好时不给假开关，
+    /// 只显示「白话生成中」的诚实状态。
+    @ViewBuilder
+    private var textModePicker: some View {
+        if hasPlain {
+            HStack(spacing: 4) {
+                ForEach(ReadingTextMode.allCases, id: \.rawValue) { mode in
+                    Button {
+                        textModeRaw = mode.rawValue
+                    } label: {
+                        Text(mode.title)
+                            .font(.system(size: 13,
+                                          weight: effectiveMode == mode
+                                              ? .semibold : .regular))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 32)
+                            .background(effectiveMode == mode
+                                        ? theme.text : Color.clear,
+                                        in: Capsule())
+                            .foregroundStyle(effectiveMode == mode
+                                             ? theme.background : theme.secondaryText)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(PressableStyle())
+                    .accessibilityLabel("\(mode.title)模式")
+                    .accessibilityAddTraits(effectiveMode == mode ? [.isSelected] : [])
+                }
+            }
+            .padding(4)
+            .background(theme.surface, in: Capsule())
+            .overlay(Capsule().stroke(theme.separator, lineWidth: 1))
+        } else {
+            HStack(spacing: 6) {
+                Image(systemName: "text.book.closed")
+                    .font(.system(size: 12))
+                Text("白话生成中，先看原文")
+                    .font(DS.FontToken.caption)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(theme.secondaryText)
+            .accessibilityLabel("本章白话生成中，先看原文")
+        }
+    }
+
     @ViewBuilder
     private var chapterContent: some View {
         if isLoading && original == nil {
@@ -1407,8 +1510,12 @@ struct ChapterView: View {
             // 跨段选区、点高亮命中、滚动进度都走原生。
             ChapterTextView(
                 attributedText: attributedChapter(),
-                bodyLength: (originalText as NSString).length,
-                highlightRanges: chapterHighlightRanges,
+                // 白话模式 bodyLength=0：选区不触发高亮操作条
+                //（高亮锚点在原文上），系统复制仍可用。
+                bodyLength: effectiveMode == .plain
+                    ? 0 : (originalText as NSString).length,
+                highlightRanges: effectiveMode == .plain
+                    ? [] : chapterHighlightRanges,
                 tintColor: theme.isNight
                     ? UIColor(red: 0.95, green: 0.75, blue: 0.35, alpha: 1)
                     : UIColor(red: 0.80, green: 0.55, blue: 0.10, alpha: 1),
@@ -1524,7 +1631,7 @@ struct ChapterView: View {
                             .onTapGesture {
                                 if let quote = note.quote, !quote.isEmpty {
                                     showNotes = false
-                                    jumpCommand = (jumpCommand.token + 1, quote)
+                                    jumpToQuote(quote)
                                 }
                             }
                         }
@@ -1602,7 +1709,7 @@ struct ChapterView: View {
                             .contentShape(Rectangle())
                             .onTapGesture {
                                 showHighlights = false
-                                jumpCommand = (jumpCommand.token + 1, highlight.quote)
+                                jumpToQuote(highlight.quote)
                             }
                         }
                     }
@@ -1614,6 +1721,19 @@ struct ChapterView: View {
         .background(theme.background.ignoresSafeArea())
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+    }
+
+    /// 从高亮/笔记列表跳回原文位置：白话模式下引文不在屏上，
+    /// 先切回原文，等正文重排完再跳。
+    private func jumpToQuote(_ quote: String) {
+        if effectiveMode == .plain {
+            textModeRaw = ReadingTextMode.original.rawValue
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                jumpCommand = (jumpCommand.token + 1, quote)
+            }
+        } else {
+            jumpCommand = (jumpCommand.token + 1, quote)
+        }
     }
 
     private var bottomBar: some View {
@@ -2525,6 +2645,9 @@ private struct ReadingSettingsView: View {
     @Binding var lineSpacing: Double
     @Binding var themeRaw: String
     @Binding var scriptRaw: String
+    @Binding var textModeRaw: String
+    /// 本章白话是否已生成；没有时不给假开关。
+    let hasPlain: Bool
     @Environment(\.dismiss) private var dismiss
 
     private var theme: ReadingTheme { ReadingTheme(rawValue: themeRaw) ?? .white }
@@ -2537,6 +2660,7 @@ private struct ReadingSettingsView: View {
     ]
 
     var body: some View {
+        ScrollView {
         VStack(alignment: .leading, spacing: 22) {
             HStack {
                 Text("阅读设置")
@@ -2565,6 +2689,31 @@ private struct ReadingSettingsView: View {
                      : "书库原文多为繁体，已转成简体给你看；要看原文切到繁体。")
                     .font(DS.FontToken.caption)
                     .foregroundStyle(theme.secondaryText)
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text("原文 / 白话")
+                    .font(DS.FontToken.sub)
+                    .foregroundStyle(theme.secondaryText)
+                if hasPlain {
+                    HStack(spacing: 10) {
+                        ForEach(ReadingTextMode.allCases, id: \.rawValue) { mode in
+                            presetButton(label: mode.title,
+                                         selected: textModeRaw == mode.rawValue) {
+                                textModeRaw = mode.rawValue
+                            }
+                        }
+                    }
+                    Text(textModeRaw == ReadingTextMode.plain.rawValue
+                         ? "白话模式下不能选字高亮（高亮锚在原文上），切回原文或对照即可。"
+                         : "对照是原文在前、白话附在后面；白话只看现代汉语译文。")
+                        .font(DS.FontToken.caption)
+                        .foregroundStyle(theme.secondaryText)
+                } else {
+                    Text("本章白话生成中，先看原文；生成好后这里可以切白话和对照。")
+                        .font(DS.FontToken.caption)
+                        .foregroundStyle(theme.secondaryText)
+                }
             }
 
             VStack(alignment: .leading, spacing: 10) {
@@ -2663,10 +2812,9 @@ private struct ReadingSettingsView: View {
                     RoundedRectangle(cornerRadius: DS.Radius.small, style: .continuous)
                         .stroke(theme.separator, lineWidth: 1))
                 .accessibilityHidden(true)
-
-            Spacer(minLength: 0)
         }
         .padding(20)
+        }
         .background(theme.background.ignoresSafeArea())
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
