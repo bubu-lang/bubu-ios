@@ -13,6 +13,9 @@ struct ProfileView: View {
     @State private var readings: [APIClient.ReadingRecord] = []
     @State private var readingsLoaded = false
     @State private var readingsFailed = false
+    @State private var nicknameDraft = ""
+    @State private var nicknameMessage: String?
+    @FocusState private var nicknameFocused: Bool
 
     /// 一条收藏的展示信息：优先 favoriteMeta（"书名|章名|bookId"），
     /// 其次本地种子书目兜底；都没有就只显示 id，不编造书名章名。
@@ -70,10 +73,8 @@ struct ProfileView: View {
     }
 
     private var displayFavoritesCount: Int {
-        guard store.isLoggedIn, let remote = store.remoteStats else {
-            return store.favorites.count
-        }
-        return max(store.favorites.count, remote.favorites)
+        // 以当前收藏列表为准，删除后立刻变，不用后端旧统计撑数。
+        store.favorites.count
     }
 
     private func loadReadings() async {
@@ -94,6 +95,7 @@ struct ProfileView: View {
 
     var body: some View {
         NavigationStack {
+            ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: DS.Spacing.cardGap) {
                     Text("我的")
@@ -101,9 +103,9 @@ struct ProfileView: View {
                         .riseIn(0)
 
                     headerCard.riseIn(1)
-                    statsCard.riseIn(2)
-                    favoritesCard.riseIn(3)
-                    readingsCard.riseIn(4)
+                    statsCard(proxy: proxy).riseIn(2)
+                    favoritesCard.riseIn(3).id("profileFavorites")
+                    readingsCard.riseIn(4).id("profileReadings")
                     settingsCard.riseIn(5)
 
                     Text("卜卜仅供娱乐与自我探索，不构成医疗、法律或投资建议。")
@@ -118,6 +120,7 @@ struct ProfileView: View {
             }
             .background(DS.ColorToken.background)
             .toolbar(.hidden, for: .navigationBar)
+            }
             .sheet(isPresented: $showLogin) {
                 LoginView()
                     .environmentObject(store)
@@ -129,11 +132,15 @@ struct ProfileView: View {
                 }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("本机上的连卜、好运、收藏、记录会清空，重新登录后从账号拉回来；计划进度、最近阅读、生日档案只存本机，清掉就没了。")
+                Text("本机上的连卜、好运、收藏、记录、计划进度会清空，重新登录后从账号拉回来；最近阅读、生日档案只存本机，清掉就没了。")
             }
             .task {
+                nicknameDraft = store.nickname
                 store.syncRemote()
                 await loadReadings()
+            }
+            .onChange(of: store.nickname) { _, name in
+                if !nicknameFocused { nicknameDraft = name }
             }
             .onChange(of: store.isLoggedIn) { _, loggedIn in
                 if loggedIn {
@@ -186,14 +193,39 @@ struct ProfileView: View {
         .accessibilityElement(children: .contain)
     }
 
-    private var statsCard: some View {
-        // 连卜：syncRemote 已把后端打卡日期合并进本地，streak 即合并结果。
+    private func statsCard(proxy: ScrollViewProxy) -> some View {
         HStack(spacing: 0) {
-            stat(value: "\(store.streak)", label: "连卜天数", icon: "bolt.fill")
+            Button {
+                if !store.checkedInToday {
+                    withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) {
+                        store.checkIn()
+                    }
+                }
+            } label: {
+                stat(value: "\(store.streak)", label: "连卜天数", icon: "bolt.fill")
+            }
+            .buttonStyle(PressableStyle())
+            .accessibilityLabel(store.checkedInToday
+                                ? "连卜 \(store.streak) 天，今天已卜"
+                                : "连卜 \(store.streak) 天，点一下打卡")
             statDivider
-            stat(value: "\(displayLuck)", label: "好运值", icon: "fish")
+            NavigationLink {
+                LuckView()
+            } label: {
+                stat(value: "\(displayLuck)", label: "好运值", icon: "fish")
+            }
+            .buttonStyle(PressableStyle())
+            .accessibilityLabel("好运值 \(displayLuck)，点此攒好运")
             statDivider
-            stat(value: "\(displayFavoritesCount)", label: "收藏", icon: "bookmark.fill")
+            Button {
+                withAnimation(.easeInOut(duration: 0.35)) {
+                    proxy.scrollTo("profileFavorites", anchor: .top)
+                }
+            } label: {
+                stat(value: "\(displayFavoritesCount)", label: "收藏", icon: "bookmark.fill")
+            }
+            .buttonStyle(PressableStyle())
+            .accessibilityLabel("收藏 \(displayFavoritesCount) 条，点此查看")
         }
         .dsCard(padding: 18)
     }
@@ -263,6 +295,7 @@ struct ProfileView: View {
                                message: "读经典时点收藏，会收在这里。")
             } else {
                 ForEach(Array(favoriteEntries.enumerated()), id: \.element.id) { index, entry in
+                    HStack(spacing: 4) {
                     NavigationLink {
                         favoriteDestination(entry)
                     } label: {
@@ -293,6 +326,21 @@ struct ProfileView: View {
                     }
                     .buttonStyle(PressableStyle())
                     .accessibilityLabel("收藏：\(entry.bookTitle)，\(entry.chapterTitle)")
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            store.toggleFavorite(entry.id)
+                            store.favoriteMeta.removeValue(forKey: entry.id)
+                        }
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 14))
+                            .foregroundStyle(DS.ColorToken.textSecondary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressableStyle())
+                    .accessibilityLabel("取消收藏\(entry.chapterTitle)")
+                    }
                     if index < favoriteEntries.count - 1 {
                         Divider()
                             .overlay(DS.ColorToken.separator)
@@ -324,7 +372,7 @@ struct ProfileView: View {
                         Text(entry.chapterTitle)
                             .font(DS.FontToken.sub)
                             .foregroundStyle(DS.ColorToken.textSecondary)
-                        Text("这条收藏暂时读不到原文，联网后再试。")
+                        Text("这条收藏缺少书目信息，可能是旧版本留下的。点右上角垃圾桶取消收藏，或联网重新登录后再试。")
                             .font(DS.FontToken.sub)
                             .foregroundStyle(DS.ColorToken.textSecondary)
                     }
@@ -426,6 +474,23 @@ struct ProfileView: View {
         return formatter.string(from: Date(timeIntervalSince1970: seconds))
     }
 
+    private func saveNickname() {
+        let draft = nicknameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !draft.isEmpty else {
+            nicknameDraft = store.nickname
+            nicknameMessage = "昵称不能为空。"
+            return
+        }
+        guard draft != store.nickname else { return }
+        Task { @MainActor in
+            let ok = await store.saveNickname(draft)
+            nicknameDraft = store.nickname
+            nicknameMessage = ok
+                ? (store.isLoggedIn ? "昵称已同步到账号。" : "昵称已保存在本机。")
+                : "昵称已保存在本机，账号同步失败，联网后再改一次。"
+        }
+    }
+
     private var settingsCard: some View {
         VStack(alignment: .leading, spacing: 0) {
             SectionHeader(title: "设置")
@@ -453,17 +518,31 @@ struct ProfileView: View {
 
             rowDivider
 
-            HStack(spacing: 14) {
-                settingIcon("person")
-                Text("昵称").font(DS.FontToken.body)
-                Spacer()
-                TextField("昵称", text: $store.nickname)
-                    .font(DS.FontToken.body)
-                    .multilineTextAlignment(.trailing)
-                    .frame(width: 120)
-                    .accessibilityLabel("昵称")
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 14) {
+                    settingIcon("person")
+                    Text("昵称").font(DS.FontToken.body)
+                    Spacer()
+                    TextField("昵称", text: $nicknameDraft)
+                        .font(DS.FontToken.body)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 140)
+                        .submitLabel(.done)
+                        .focused($nicknameFocused)
+                        .onSubmit { saveNickname() }
+                        .accessibilityLabel("昵称")
+                }
+                if let nicknameMessage {
+                    Text(nicknameMessage)
+                        .font(DS.FontToken.caption)
+                        .foregroundStyle(DS.ColorToken.textSecondary)
+                        .padding(.leading, 52)
+                }
             }
             .padding(.vertical, 11)
+            .onChange(of: nicknameFocused) { _, focused in
+                if !focused { saveNickname() }
+            }
 
             rowDivider
 
@@ -512,7 +591,7 @@ struct ProfileView: View {
     private var versionText: String {
         let info = Bundle.main.infoDictionary
         let short = info?["CFBundleShortVersionString"] as? String ?? "1.0.0"
-        let build = info?["CFBundleVersion"] as? String ?? "6"
+        let build = info?["CFBundleVersion"] as? String ?? "7"
         return "\(short) (\(build))"
     }
 
