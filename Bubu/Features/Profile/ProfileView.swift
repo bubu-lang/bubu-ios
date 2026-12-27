@@ -5,10 +5,10 @@ import AuthenticationServices
 import SafariServices
 
 /// 我的页（build 8）：
-/// - 未登录只显示登录卡 + 收藏/记录合并登录引导 + 设置里的设备项
+/// - 未登录只显示登录卡 + 喜欢/记录合并登录引导 + 设置里的设备项
 ///   （通知提醒、版本），不显示统计数字、假昵称、生日档案、昵称行。
 /// - 登录后：真头像/昵称（可编辑资料）、真统计、「我喜欢的」
-///   （每日一卜点赞 + 章节收藏，数据源 /favorites）、占卜记录、退出全清。
+///   （每日一卜点赞 + 章节喜欢，数据源 /favorites）、占卜记录、退出全清。
 struct ProfileView: View {
     @EnvironmentObject private var store: BubuStore
     @ObservedObject private var notifications = NotificationManager.shared
@@ -25,7 +25,7 @@ struct ProfileView: View {
     @State private var readings: [APIClient.ReadingRecord] = []
     @State private var readingsLoaded = false
     @State private var readingsFailed = false
-    /// 「我喜欢的」全量（/favorites：daily 点赞 + chapter 收藏）。
+    /// 「我喜欢的」全量（/favorites：daily 点赞 + chapter 喜欢）。
     @State private var likedItems: [APIClient.Favorite] = []
     @State private var likedLoaded = false
     @State private var likedFailed = false
@@ -239,7 +239,7 @@ struct ProfileView: View {
         .dsCard()
     }
 
-    /// 收藏与占卜记录合并一个登录引导，不重复放按钮（登录按钮在上面登录卡）。
+    /// 喜欢与占卜记录合并一个登录引导，不重复放按钮（登录按钮在上面登录卡）。
     private var loginGuideCard: some View {
         VStack(alignment: .leading, spacing: 0) {
             guideRow(icon: "heart", title: "我喜欢的",
@@ -436,7 +436,7 @@ struct ProfileView: View {
             .frame(width: 1, height: 36)
     }
 
-    // MARK: 我喜欢的（/favorites：每日点赞 + 章节收藏）
+    // MARK: 我喜欢的（/favorites：每日点赞 + 章节喜欢）
 
     private var likesCard: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -541,7 +541,7 @@ struct ProfileView: View {
         }
     }
 
-    /// 章节收藏点进阅读：有 bookId 按 id 直达 ChapterView；
+    /// 章节喜欢点进阅读：有 bookId 按 id 直达 ChapterView；
     /// 缺书目信息（旧数据）给简单详情，不编造内容。
     @ViewBuilder
     private func chapterDestination(_ item: APIClient.Favorite) -> some View {
@@ -586,7 +586,7 @@ struct ProfileView: View {
         return nil
     }
 
-    /// 取消喜欢：daily 取消点赞，chapter 取消收藏；列表立即移除。
+    /// 取消喜欢：daily 取消点赞，chapter 取消喜欢；列表立即移除。
     private func unlike(_ item: APIClient.Favorite) {
         withAnimation(.easeInOut(duration: 0.25)) {
             likedItems.removeAll { $0.id == item.id }
