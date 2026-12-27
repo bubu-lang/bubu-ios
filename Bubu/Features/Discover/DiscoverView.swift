@@ -89,34 +89,33 @@ struct DiscoverView: View {
     private var keyword: String {
         debouncedQuery.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+    /// 筛选胶囊对搜索同样生效：全部=都搜，计划/练功/玩法只搜对应类
+    /// （经典只在「全部」下出现）。
+    private func matches(_ fields: String...) -> Bool {
+        fields.contains { $0.localizedCaseInsensitiveContains(keyword) }
+    }
     private var matchedSchools: [School] {
-        guard !keyword.isEmpty else { return SeedData.schools }
+        guard !keyword.isEmpty, filter == "全部" || filter == "玩法" else { return [] }
         return SeedData.schools.filter {
-            $0.name.contains(keyword) || $0.tagline.contains(keyword)
-                || $0.region.contains(keyword) || $0.inputHint.contains(keyword)
+            matches($0.name, $0.tagline, $0.region, $0.inputHint)
         }
     }
     private var matchedBooks: [APIClient.RemoteBook] {
-        guard !keyword.isEmpty else { return [] }
+        guard !keyword.isEmpty, filter == "全部" else { return [] }
         return Array(books.filter {
-            $0.title.contains(keyword)
-                || ($0.author ?? "").contains(keyword)
-                || ($0.intro ?? "").contains(keyword)
-                || $0.layer.contains(keyword)
+            matches($0.title, $0.author ?? "", $0.intro ?? "", $0.layer)
         }.prefix(20))
     }
     private var matchedPlans: [Plan] {
-        guard !keyword.isEmpty else { return [] }
+        guard !keyword.isEmpty, filter == "全部" || filter == "计划" else { return [] }
         return displayPlans.filter {
-            $0.title.contains(keyword) || $0.subtitle.contains(keyword)
-                || $0.daily.contains(keyword)
+            matches($0.title, $0.subtitle, $0.daily)
         }
     }
     private var matchedCourses: [Course] {
-        guard !keyword.isEmpty else { return [] }
+        guard !keyword.isEmpty, filter == "全部" || filter == "练功" else { return [] }
         return SeedData.courses.filter {
-            $0.name.contains(keyword) || $0.category.contains(keyword)
-                || $0.intro.contains(keyword)
+            matches($0.name, $0.category, $0.intro)
         }
     }
     private var hasSearchResults: Bool {
@@ -181,6 +180,10 @@ struct DiscoverView: View {
                 }
             }
             .refreshable { await loadRemote() }
+            .onChange(of: store.isLoggedIn) { _, _ in
+                // 登录/退出后重拉：擂台 myChoice、计划进度跟着账号走。
+                Task { await loadRemote() }
+            }
     }
 
     // MARK: 按状态找
@@ -278,7 +281,7 @@ struct DiscoverView: View {
                                         .font(.system(size: 15, weight: .semibold))
                                         .foregroundStyle(DS.ColorToken.textPrimary)
                                         .lineLimit(1)
-                                    Text(store.planDone(plan.id).isEmpty
+                                    Text(!store.isLoggedIn || store.planDone(plan.id).isEmpty
                                          ? "\(plan.days) 天"
                                          : "\(plan.days) 天 · 已完成 \(store.planDone(plan.id).count) 天")
                                         .font(DS.FontToken.caption)
@@ -365,7 +368,7 @@ struct DiscoverView: View {
         let total = battle.options.reduce(0) { $0 + battle.voteCount($1) }
         let optionsText = battle.options.joined(separator: " / ")
         let base = total > 0 ? "\(optionsText) · \(total) 票" : optionsText
-        if let mine = battle.myChoice {
+        if store.isLoggedIn, let mine = battle.myChoice {
             return "\(base) · 已站\(mine)"
         }
         return base
