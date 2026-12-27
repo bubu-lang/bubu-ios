@@ -119,7 +119,7 @@ struct PracticeView: View {
                         } label: {
                             planRow(plan)
                         }
-                        .buttonStyle(PressableStyle())
+                        .buttonStyle(.plain)
                         .riseIn(3 + index)
                     }
 
@@ -140,7 +140,7 @@ struct PracticeView: View {
                                 } label: {
                                     courseRow(course)
                                 }
-                                .buttonStyle(PressableStyle())
+                                .buttonStyle(.plain)
                                 if index < group.courses.count - 1 {
                                     Divider()
                                         .overlay(DS.ColorToken.separator)
