@@ -1,10 +1,13 @@
 import SwiftUI
 import UIKit
+import PhotosUI
 import AuthenticationServices
 
-/// 我的页：头像昵称 / 连卜·好运值·收藏统计 / 收藏列表 / 占卜记录 / 生日档案 / 设置。
-/// 统计登录后以后端 /me 为准合并本地（store.syncRemote）；收藏用
-/// store.favorites + favoriteMeta 真显示；占卜记录接 /readings。
+/// 我的页（build 8）：
+/// - 未登录只显示登录卡 + 收藏/记录合并登录引导 + 设置里的设备项
+///   （通知提醒、版本），不显示统计数字、假昵称、生日档案、昵称行。
+/// - 登录后：真头像/昵称（可编辑资料）、真统计、「我喜欢的」
+///   （每日一卜点赞 + 章节收藏，数据源 /favorites）、占卜记录、退出全清。
 struct ProfileView: View {
     @EnvironmentObject private var store: BubuStore
     @ObservedObject private var notifications = NotificationManager.shared
@@ -13,68 +16,20 @@ struct ProfileView: View {
     @State private var readings: [APIClient.ReadingRecord] = []
     @State private var readingsLoaded = false
     @State private var readingsFailed = false
-    @State private var nicknameDraft = ""
-    @State private var nicknameMessage: String?
-    @FocusState private var nicknameFocused: Bool
+    /// 「我喜欢的」全量（/favorites：daily 点赞 + chapter 收藏）。
+    @State private var likedItems: [APIClient.Favorite] = []
+    @State private var likedLoaded = false
+    @State private var likedFailed = false
 
-    /// 一条收藏的展示信息：优先 favoriteMeta（"书名|章名|bookId"），
-    /// 其次本地种子书目兜底；都没有就只显示 id，不编造书名章名。
-    struct FavoriteEntry: Identifiable {
-        let id: String          // chapterId
-        let bookTitle: String
-        let chapterTitle: String
-        let bookId: String?
-        let seedBook: Book?
-        let seedChapter: Chapter?
-    }
-
-    private func seedPair(for chapterId: String) -> (Book, Chapter)? {
-        for book in SeedData.books {
-            if let chapter = book.chapters.first(where: { $0.id == chapterId }) {
-                return (book, chapter)
-            }
-        }
-        return nil
-    }
-
-    private var favoriteEntries: [FavoriteEntry] {
-        store.favorites.sorted().map { chapterId in
-            let seedPair = seedPair(for: chapterId)
-            if let meta = store.favoriteMeta[chapterId] {
-                let parts = meta.split(separator: "|", omittingEmptySubsequences: false)
-                    .map(String.init)
-                if parts.count >= 3 {
-                    return FavoriteEntry(id: chapterId,
-                                         bookTitle: parts[0],
-                                         chapterTitle: parts[1],
-                                         bookId: parts[2],
-                                         seedBook: seedPair?.0,
-                                         seedChapter: seedPair?.1)
-                }
-            }
-            if let seedPair {
-                return FavoriteEntry(id: chapterId,
-                                     bookTitle: seedPair.0.title,
-                                     chapterTitle: seedPair.1.title,
-                                     bookId: seedPair.0.id,
-                                     seedBook: seedPair.0,
-                                     seedChapter: seedPair.1)
-            }
-            return FavoriteEntry(id: chapterId, bookTitle: "收藏章节",
-                                 chapterTitle: chapterId, bookId: nil,
-                                 seedBook: nil, seedChapter: nil)
-        }
-    }
-
-    // 统计：登录时以后端为准合并本地；未登录只用本地真数据。
     private var displayLuck: Int {
-        guard store.isLoggedIn, let remote = store.remoteStats else { return store.luck }
-        return max(store.luck, remote.luck)
+        // 登录后 store.luck 已被 /me 全量覆盖，就是真值。
+        store.luck
     }
 
-    private var displayFavoritesCount: Int {
-        // 以当前收藏列表为准，删除后立刻变，不用后端旧统计撑数。
-        store.favorites.count
+    private var displayLikesCount: Int {
+        if likedLoaded { return likedItems.count }
+        if let remote = store.remoteStats { return remote.favorites }
+        return store.favorites.count + store.likedDaily.count
     }
 
     private func loadReadings() async {
@@ -93,6 +48,24 @@ struct ProfileView: View {
         readingsLoaded = true
     }
 
+    private func loadLikes() async {
+        guard store.isLoggedIn else {
+            likedItems = []
+            likedLoaded = false
+            likedFailed = false
+            return
+        }
+        do {
+            let favs = try await APIClient.shared.favorites()
+            likedItems = favs
+            store.applyFavorites(favs)
+            likedFailed = false
+        } catch {
+            likedFailed = likedItems.isEmpty
+        }
+        likedLoaded = true
+    }
+
     var body: some View {
         NavigationStack {
             ScrollViewReader { proxy in
@@ -102,11 +75,17 @@ struct ProfileView: View {
                         .font(DS.FontToken.pageTitle)
                         .riseIn(0)
 
-                    headerCard.riseIn(1)
-                    statsCard(proxy: proxy).riseIn(2)
-                    favoritesCard.riseIn(3).id("profileFavorites")
-                    readingsCard.riseIn(4).id("profileReadings")
-                    settingsCard.riseIn(5)
+                    if store.isLoggedIn {
+                        headerCard.riseIn(1)
+                        statsCard(proxy: proxy).riseIn(2)
+                        likesCard.riseIn(3).id("profileLikes")
+                        readingsCard.riseIn(4).id("profileReadings")
+                        settingsCard.riseIn(5)
+                    } else {
+                        loginCard.riseIn(1)
+                        loginGuideCard.riseIn(2)
+                        deviceSettingsCard.riseIn(3)
+                    }
 
                     Text("卜卜仅供娱乐与自我探索，不构成医疗、法律或投资建议。")
                         .font(DS.FontToken.caption)
@@ -132,45 +111,151 @@ struct ProfileView: View {
                 }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("本机上的连卜、好运、收藏、记录、计划进度会清空，重新登录后从账号拉回来；最近阅读、生日档案只存本机，清掉就没了。")
+                Text("退出后本机上的连卜、好运、喜欢、记录、计划进度、生日档案会清空；数据都在账号里，重新登录就拉回来。")
             }
             .task {
-                nicknameDraft = store.nickname
                 store.syncRemote()
                 await loadReadings()
-            }
-            .onChange(of: store.nickname) { _, name in
-                if !nicknameFocused { nicknameDraft = name }
+                await loadLikes()
             }
             .onChange(of: store.isLoggedIn) { _, loggedIn in
                 if loggedIn {
                     store.syncRemote()
-                    Task { await loadReadings() }
+                    Task {
+                        await loadReadings()
+                        await loadLikes()
+                    }
                 } else {
-                    // 退出后记录立即清空，界面回未登录态（其余数据 Store.logout 已清）。
+                    // 退出后记录/喜欢立即清空，界面回未登录态
+                    //（其余数据 Store.logout 已清）。
                     readings = []
                     readingsLoaded = false
                     readingsFailed = false
+                    likedItems = []
+                    likedLoaded = false
+                    likedFailed = false
                 }
             }
         }
     }
 
-    private var headerCard: some View {
+    // MARK: 未登录
+
+    /// 登录卡：头像占位 + 登录按钮。不显示假昵称/统计。
+    private var loginCard: some View {
         HStack(spacing: 16) {
-            Text("卜")
-                .font(.system(size: 26, weight: .bold, design: .serif))
+            Image(systemName: "person.fill")
+                .font(.system(size: 26))
                 .frame(width: 64, height: 64)
-                .background(Color.primary, in: Circle())
-                .foregroundStyle(DS.ColorToken.onAccent)
+                .background(Color.primary.opacity(0.06), in: Circle())
+                .foregroundStyle(DS.ColorToken.textSecondary)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                Text(store.nickname)
+                Text("登录卜卜")
                     .font(.system(size: 20, weight: .bold))
-                Text(store.checkedInToday ? "今天已卜，明天见" : "今天还没卜")
+                Text("连卜、好运、喜欢和记录跟着账号走")
                     .font(DS.FontToken.sub)
                     .foregroundStyle(DS.ColorToken.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            Spacer(minLength: 0)
+            Button {
+                showLogin = true
+            } label: {
+                Text("登录")
+                    .font(.system(size: 14, weight: .semibold))
+                    .padding(.horizontal, 20)
+                    .frame(height: 38)
+                    .background(DS.ColorToken.brandRed, in: Capsule())
+                    .foregroundStyle(.white)
+            }
+            .buttonStyle(PressableStyle())
+            .accessibilityLabel("登录")
+        }
+        .dsCard()
+    }
+
+    /// 收藏与占卜记录合并一个登录引导，不重复放按钮（登录按钮在上面登录卡）。
+    private var loginGuideCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            guideRow(icon: "heart", title: "我喜欢的",
+                     message: "点过爱心的每日一卜和章节，登录后收在这里。")
+            rowDivider
+            guideRow(icon: "sparkles", title: "占卜记录",
+                     message: "每一次占卜的解读，登录后跟着账号走。")
+        }
+        .dsCard()
+    }
+
+    private func guideRow(icon: String, title: String, message: String) -> some View {
+        HStack(spacing: 14) {
+            settingIcon(icon)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(DS.FontToken.body)
+                    .foregroundStyle(DS.ColorToken.textPrimary)
+                Text(message)
+                    .font(DS.FontToken.caption)
+                    .foregroundStyle(DS.ColorToken.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "lock")
+                .font(.system(size: 13))
+                .foregroundStyle(DS.ColorToken.textSecondary.opacity(0.6))
+                .accessibilityHidden(true)
+        }
+        .padding(.vertical, 11)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title)，\(message)")
+    }
+
+    /// 未登录设置只留设备项：通知提醒、版本。
+    private var deviceSettingsCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SectionHeader(title: "设置")
+                .padding(.bottom, 2)
+            NavigationLink {
+                NotificationSettingsView()
+            } label: {
+                settingRow(icon: "bell", title: "通知提醒",
+                           value: notifications.enabledCount == 0
+                               ? "未开启" : "已开 \(notifications.enabledCount) 项")
+            }
+            .buttonStyle(PressableStyle())
+            rowDivider
+            settingRow(icon: "info.circle", title: "版本", value: versionText,
+                       showChevron: false)
+        }
+        .dsCard()
+    }
+
+    // MARK: 已登录头部与统计
+
+    private var headerCard: some View {
+        HStack(spacing: 16) {
+            NavigationLink {
+                EditProfileView(mode: .edit)
+            } label: {
+                HStack(spacing: 16) {
+                    AvatarView(avatarUrl: store.avatarUrl,
+                               nickname: store.nickname, size: 64)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(store.nickname.isEmpty ? "设置昵称" : store.nickname)
+                            .font(.system(size: 20, weight: .bold))
+                            .foregroundStyle(DS.ColorToken.textPrimary)
+                            .lineLimit(1)
+                        Text(store.checkedInToday ? "今天已卜，明天见" : "今天还没卜")
+                            .font(DS.FontToken.sub)
+                            .foregroundStyle(DS.ColorToken.textSecondary)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableStyle())
+            .accessibilityLabel(store.nickname.isEmpty
+                                ? "编辑资料，设置昵称"
+                                : "编辑资料，\(store.nickname)")
             Spacer(minLength: 0)
             if !store.checkedInToday {
                 Button {
@@ -219,13 +304,13 @@ struct ProfileView: View {
             statDivider
             Button {
                 withAnimation(.easeInOut(duration: 0.35)) {
-                    proxy.scrollTo("profileFavorites", anchor: .top)
+                    proxy.scrollTo("profileLikes", anchor: .top)
                 }
             } label: {
-                stat(value: "\(displayFavoritesCount)", label: "收藏", icon: "bookmark.fill")
+                stat(value: "\(displayLikesCount)", label: "我喜欢的", icon: "heart.fill")
             }
             .buttonStyle(PressableStyle())
-            .accessibilityLabel("收藏 \(displayFavoritesCount) 条，点此查看")
+            .accessibilityLabel("我喜欢的 \(displayLikesCount) 条，点此查看")
         }
         .dsCard(padding: 18)
     }
@@ -255,93 +340,30 @@ struct ProfileView: View {
             .frame(width: 1, height: 36)
     }
 
-    /// 未登录引导行：收藏/记录区共用。
-    private func loginPrompt(_ message: String) -> some View {
-        HStack(spacing: 12) {
-            Text(message)
-                .font(DS.FontToken.sub)
-                .foregroundStyle(DS.ColorToken.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            Button {
-                showLogin = true
-            } label: {
-                Text("登录")
-                    .font(.system(size: 14, weight: .semibold))
-                    .padding(.horizontal, 18)
-                    .frame(height: 36)
-                    .background(DS.ColorToken.brandRed, in: Capsule())
-                    .foregroundStyle(.white)
-            }
-            .buttonStyle(PressableStyle())
-            .accessibilityLabel("登录")
-        }
-        .padding(.vertical, 10)
-    }
+    // MARK: 我喜欢的（/favorites：每日点赞 + 章节收藏）
 
-    private var favoritesCard: some View {
+    private var likesCard: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SectionHeader(title: "收藏")
+            SectionHeader(title: "我喜欢的")
                 .padding(.bottom, 2)
-            if !store.isLoggedIn {
-                loginPrompt("登录后收藏跟着账号走，换手机也不丢。")
-                if !favoriteEntries.isEmpty {
-                    Divider().overlay(DS.ColorToken.separator)
+            if !likedLoaded {
+                LoadingView(message: "喜欢加载中…")
+            } else if likedFailed {
+                EmptyStateView(icon: "wifi.slash",
+                               title: "喜欢没拉到",
+                               message: "网络不通或服务器开小差，稍后再试。",
+                               actionTitle: "重试") {
+                    likedLoaded = false
+                    Task { await loadLikes() }
                 }
-            }
-            if favoriteEntries.isEmpty {
-                EmptyStateView(icon: "bookmark",
-                               title: "还没收藏",
-                               message: "读经典时点收藏，会收在这里。")
+            } else if likedItems.isEmpty {
+                EmptyStateView(icon: "heart",
+                               title: "还没有喜欢的",
+                               message: "给每日一卜或读到的章节点个爱心，会收在这里。")
             } else {
-                ForEach(Array(favoriteEntries.enumerated()), id: \.element.id) { index, entry in
-                    HStack(spacing: 4) {
-                    NavigationLink {
-                        favoriteDestination(entry)
-                    } label: {
-                        HStack(spacing: 14) {
-                            BookCoverView(title: entry.bookTitle,
-                                          coverID: entry.bookId ?? entry.id,
-                                          width: 36, height: 48)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("\(entry.bookTitle) · \(entry.chapterTitle)")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(DS.ColorToken.textPrimary)
-                                    .lineLimit(1)
-                                if let original = entry.seedChapter?.original,
-                                   !original.isEmpty {
-                                    Text(original)
-                                        .font(DS.FontToken.caption)
-                                        .foregroundStyle(DS.ColorToken.textSecondary)
-                                        .lineLimit(1)
-                                }
-                            }
-                            Spacer(minLength: 0)
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(DS.ColorToken.textSecondary.opacity(0.6))
-                        }
-                        .padding(.vertical, 10)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(PressableStyle())
-                    .accessibilityLabel("收藏：\(entry.bookTitle)，\(entry.chapterTitle)")
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.25)) {
-                            store.toggleFavorite(entry.id)
-                            store.favoriteMeta.removeValue(forKey: entry.id)
-                        }
-                    } label: {
-                        Image(systemName: "trash")
-                            .font(.system(size: 14))
-                            .foregroundStyle(DS.ColorToken.textSecondary)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(PressableStyle())
-                    .accessibilityLabel("取消收藏\(entry.chapterTitle)")
-                    }
-                    if index < favoriteEntries.count - 1 {
+                ForEach(Array(likedItems.enumerated()), id: \.element.id) { index, item in
+                    likeRow(item)
+                    if index < likedItems.count - 1 {
                         Divider()
                             .overlay(DS.ColorToken.separator)
                             .padding(.leading, 50)
@@ -352,27 +374,98 @@ struct ProfileView: View {
         .dsCard()
     }
 
-    /// 收藏点进阅读页：有种子原文直接读；只有 meta 时按 bookId/chapterId
-    /// 直达 ChapterView（阅读页按 id 拉后端原文）；
-    /// 两样都没有时给简单详情，不编造内容。
     @ViewBuilder
-    private func favoriteDestination(_ entry: FavoriteEntry) -> some View {
-        if let seedBook = entry.seedBook, let seedChapter = entry.seedChapter {
-            ChapterView(book: seedBook, chapter: seedChapter)
-        } else if let bookId = entry.bookId, !bookId.isEmpty {
-            // 按 id 直达远程章节，阅读页自己拉后端原文。
-            ChapterView(bookId: bookId, bookTitle: entry.bookTitle,
-                        chapterId: entry.id, chapterTitle: entry.chapterTitle)
+    private func likeRow(_ item: APIClient.Favorite) -> some View {
+        HStack(spacing: 4) {
+            if item.kind == "daily" {
+                HStack(spacing: 14) {
+                    Image(systemName: "heart.fill")
+                        .font(.system(size: 15))
+                        .frame(width: 36, height: 48)
+                        .background(DS.ColorToken.brandRed.opacity(0.1),
+                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .foregroundStyle(DS.ColorToken.brandRed)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.text?.isEmpty == false ? item.text! : "每日一卜")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(DS.ColorToken.textPrimary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        if let source = item.source, !source.isEmpty {
+                            Text(source)
+                                .font(DS.FontToken.caption)
+                                .foregroundStyle(DS.ColorToken.textSecondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, 10)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("喜欢的每日一卜：\(item.text ?? "")")
+            } else {
+                NavigationLink {
+                    chapterDestination(item)
+                } label: {
+                    HStack(spacing: 14) {
+                        BookCoverView(title: item.bookTitle ?? "喜欢的章节",
+                                      coverID: item.bookId ?? item.refId,
+                                      width: 36, height: 48)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(item.bookTitle ?? "喜欢的章节") · \(item.chapterTitle ?? item.refId)")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(DS.ColorToken.textPrimary)
+                                .lineLimit(1)
+                            Text("章节")
+                                .font(DS.FontToken.caption)
+                                .foregroundStyle(DS.ColorToken.textSecondary)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(DS.ColorToken.textSecondary.opacity(0.6))
+                    }
+                    .padding(.vertical, 10)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle())
+                .accessibilityLabel("喜欢的章节：\(item.bookTitle ?? "")，\(item.chapterTitle ?? "")")
+            }
+            Button {
+                unlike(item)
+            } label: {
+                Image(systemName: "heart.fill")
+                    .font(.system(size: 15))
+                    .foregroundStyle(DS.ColorToken.brandRed)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableStyle())
+            .accessibilityLabel("取消喜欢")
+        }
+    }
+
+    /// 章节收藏点进阅读：有 bookId 按 id 直达 ChapterView；
+    /// 缺书目信息（旧数据）给简单详情，不编造内容。
+    @ViewBuilder
+    private func chapterDestination(_ item: APIClient.Favorite) -> some View {
+        if let bookId = item.bookId, !bookId.isEmpty {
+            ChapterView(bookId: bookId,
+                        bookTitle: item.bookTitle ?? "喜欢的章节",
+                        chapterId: item.refId,
+                        chapterTitle: item.chapterTitle ?? "章节")
+        } else if let seed = seedPair(for: item.refId) {
+            ChapterView(book: seed.0, chapter: seed.1)
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: DS.Spacing.cardGap) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(entry.bookTitle)
+                        Text(item.bookTitle ?? "喜欢的章节")
                             .font(DS.FontToken.title)
-                        Text(entry.chapterTitle)
+                        Text(item.chapterTitle ?? item.refId)
                             .font(DS.FontToken.sub)
                             .foregroundStyle(DS.ColorToken.textSecondary)
-                        Text("这条收藏缺少书目信息，可能是旧版本留下的。点右上角垃圾桶取消收藏，或联网重新登录后再试。")
+                        Text("这条喜欢缺少书目信息，可能是旧版本留下的。点爱心取消喜欢，或联网重新登录后再试。")
                             .font(DS.FontToken.sub)
                             .foregroundStyle(DS.ColorToken.textSecondary)
                     }
@@ -383,8 +476,32 @@ struct ProfileView: View {
                 .padding(.top, 8)
             }
             .background(DS.ColorToken.background)
-            .navigationTitle("收藏")
+            .navigationTitle("我喜欢的")
             .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
+    private func seedPair(for chapterId: String) -> (Book, Chapter)? {
+        for book in SeedData.books {
+            if let chapter = book.chapters.first(where: { $0.id == chapterId }) {
+                return (book, chapter)
+            }
+        }
+        return nil
+    }
+
+    /// 取消喜欢：daily 取消点赞，chapter 取消收藏；列表立即移除。
+    private func unlike(_ item: APIClient.Favorite) {
+        withAnimation(.easeInOut(duration: 0.25)) {
+            likedItems.removeAll { $0.id == item.id }
+        }
+        if item.kind == "daily" {
+            store.unlikeDailyFavorite(item.refId)
+        } else {
+            if store.favorites.contains(item.refId) {
+                store.toggleFavorite(item.refId)
+            }
+            store.favoriteMeta.removeValue(forKey: item.refId)
         }
     }
 
@@ -394,9 +511,7 @@ struct ProfileView: View {
         VStack(alignment: .leading, spacing: 0) {
             SectionHeader(title: "占卜记录")
                 .padding(.bottom, 2)
-            if !store.isLoggedIn {
-                loginPrompt("登录后占卜记录跟着账号走。")
-            } else if !readingsLoaded {
+            if !readingsLoaded {
                 LoadingView(message: "记录加载中…")
             } else if readingsFailed {
                 EmptyStateView(icon: "wifi.slash",
@@ -474,22 +589,7 @@ struct ProfileView: View {
         return formatter.string(from: Date(timeIntervalSince1970: seconds))
     }
 
-    private func saveNickname() {
-        let draft = nicknameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !draft.isEmpty else {
-            nicknameDraft = store.nickname
-            nicknameMessage = "昵称不能为空。"
-            return
-        }
-        guard draft != store.nickname else { return }
-        Task { @MainActor in
-            let ok = await store.saveNickname(draft)
-            nicknameDraft = store.nickname
-            nicknameMessage = ok
-                ? (store.isLoggedIn ? "昵称已同步到账号。" : "昵称已保存在本机。")
-                : "昵称已保存在本机，账号同步失败，联网后再改一次。"
-        }
-    }
+    // MARK: 设置（已登录）
 
     private var settingsCard: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -497,53 +597,21 @@ struct ProfileView: View {
                 .padding(.bottom, 2)
 
             NavigationLink {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: DS.Spacing.cardGap) {
-                        Text("中国流派默认农历，紫微按农历、八字按节气。")
-                            .font(DS.FontToken.sub)
-                            .foregroundStyle(DS.ColorToken.textSecondary)
-                        BirthInputView(profile: $store.profile)
-                    }
-                    .padding(.horizontal, DS.Spacing.page)
-                    .padding(.top, 8)
-                }
-                .background(DS.ColorToken.background)
-                .navigationTitle("生日档案")
-                .navigationBarTitleDisplayMode(.inline)
+                EditProfileView(mode: .edit)
+            } label: {
+                settingRow(icon: "person", title: "编辑资料",
+                           value: store.nickname.isEmpty ? "设置昵称和头像" : store.nickname)
+            }
+            .buttonStyle(PressableStyle())
+            rowDivider
+
+            NavigationLink {
+                BirthProfilePage()
             } label: {
                 settingRow(icon: "calendar", title: "生日档案",
                            value: "\(store.profile.useLunar ? "农历" : "阳历") \(store.profile.year)-\(store.profile.month)-\(store.profile.day)")
             }
             .buttonStyle(PressableStyle())
-
-            rowDivider
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 14) {
-                    settingIcon("person")
-                    Text("昵称").font(DS.FontToken.body)
-                    Spacer()
-                    TextField("昵称", text: $nicknameDraft)
-                        .font(DS.FontToken.body)
-                        .multilineTextAlignment(.trailing)
-                        .frame(width: 140)
-                        .submitLabel(.done)
-                        .focused($nicknameFocused)
-                        .onSubmit { saveNickname() }
-                        .accessibilityLabel("昵称")
-                }
-                if let nicknameMessage {
-                    Text(nicknameMessage)
-                        .font(DS.FontToken.caption)
-                        .foregroundStyle(DS.ColorToken.textSecondary)
-                        .padding(.leading, 52)
-                }
-            }
-            .padding(.vertical, 11)
-            .onChange(of: nicknameFocused) { _, focused in
-                if !focused { saveNickname() }
-            }
-
             rowDivider
 
             NavigationLink {
@@ -555,18 +623,16 @@ struct ProfileView: View {
             }
             .buttonStyle(PressableStyle())
             rowDivider
+
             Button {
-                if store.isLoggedIn {
-                    showLogoutConfirm = true
-                } else {
-                    showLogin = true
-                }
+                showLogoutConfirm = true
             } label: {
                 settingRow(icon: "person.crop.circle", title: "账号",
-                           value: store.isLoggedIn ? "已登录 · 点此退出" : "登录")
+                           value: "已登录 · 点此退出")
             }
             .buttonStyle(PressableStyle())
             rowDivider
+
             settingRow(icon: "info.circle", title: "版本", value: versionText,
                        showChevron: false)
         }
@@ -591,7 +657,7 @@ struct ProfileView: View {
     private var versionText: String {
         let info = Bundle.main.infoDictionary
         let short = info?["CFBundleShortVersionString"] as? String ?? "1.0.0"
-        let build = info?["CFBundleVersion"] as? String ?? "7"
+        let build = info?["CFBundleVersion"] as? String ?? "8"
         return "\(short) (\(build))"
     }
 
@@ -606,6 +672,7 @@ struct ProfileView: View {
             Text(value)
                 .font(DS.FontToken.sub)
                 .foregroundStyle(DS.ColorToken.textSecondary)
+                .lineLimit(1)
             if showChevron {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 12, weight: .semibold))
@@ -616,6 +683,420 @@ struct ProfileView: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(title)，\(value)")
+    }
+}
+
+// MARK: - 头像（真图 / 预设 / 昵称首字）
+
+/// 预设头像：avatarUrl 存 "preset:<id>"，8 个可选，PATCH /me 同步账号。
+struct PresetAvatar: Identifiable {
+    let id: String
+    let emoji: String
+    let color: Color
+
+    static let all: [PresetAvatar] = [
+        PresetAvatar(id: "1", emoji: "🦊", color: Color(red: 0.98, green: 0.55, blue: 0.25)),
+        PresetAvatar(id: "2", emoji: "🐼", color: Color(red: 0.45, green: 0.55, blue: 0.50)),
+        PresetAvatar(id: "3", emoji: "🐰", color: Color(red: 0.95, green: 0.65, blue: 0.75)),
+        PresetAvatar(id: "4", emoji: "🦉", color: Color(red: 0.55, green: 0.45, blue: 0.80)),
+        PresetAvatar(id: "5", emoji: "🐢", color: Color(red: 0.35, green: 0.70, blue: 0.45)),
+        PresetAvatar(id: "6", emoji: "🦌", color: Color(red: 0.80, green: 0.60, blue: 0.35)),
+        PresetAvatar(id: "7", emoji: "🐳", color: Color(red: 0.30, green: 0.60, blue: 0.90)),
+        PresetAvatar(id: "8", emoji: "🦋", color: Color(red: 0.75, green: 0.50, blue: 0.90)),
+    ]
+
+    var avatarUrlValue: String { "preset:\(id)" }
+
+    static func from(avatarUrl: String) -> PresetAvatar? {
+        guard avatarUrl.hasPrefix("preset:") else { return nil }
+        let id = String(avatarUrl.dropFirst("preset:".count))
+        return all.first { $0.id == id }
+    }
+}
+
+/// 头像展示：https 真图（AsyncImage）/ 预设 emoji / 昵称首字 / 「卜」占位。
+struct AvatarView: View {
+    let avatarUrl: String
+    let nickname: String
+    var size: CGFloat = 64
+
+    var body: some View {
+        Group {
+            if let preset = PresetAvatar.from(avatarUrl: avatarUrl) {
+                Text(preset.emoji)
+                    .font(.system(size: size * 0.52))
+                    .frame(width: size, height: size)
+                    .background(preset.color.opacity(0.25), in: Circle())
+            } else if let url = URL(string: avatarUrl.hasPrefix("http") ? avatarUrl : "https://snaptiksave.pro" + avatarUrl), avatarUrl.hasPrefix("http") || avatarUrl.hasPrefix("/") {
+                AsyncImage(url: url) { phase in
+                    switch phase {
+                    case .success(let image):
+                        image
+                            .resizable()
+                            .scaledToFill()
+                    default:
+                        fallback
+                    }
+                }
+                .frame(width: size, height: size)
+                .clipShape(Circle())
+            } else {
+                fallback
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var fallback: some View {
+        Text(nickname.isEmpty ? "卜" : String(nickname.prefix(1)))
+            .font(.system(size: size * 0.42, weight: .bold, design: .serif))
+            .frame(width: size, height: size)
+            .background(Color.primary, in: Circle())
+            .foregroundStyle(DS.ColorToken.onAccent)
+    }
+}
+
+// MARK: - 生日档案页
+
+/// 生日档案入口页，用 B 组 BirthdayPickerView（农历/阳历滚轮）；
+/// 改动经 Store 防抖 PUT 到账号，状态行如实显示。
+struct BirthProfilePage: View {
+    @EnvironmentObject private var store: BubuStore
+    @State private var saving = false
+    @State private var message: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: DS.Spacing.cardGap) {
+                Text("中国流派默认农历，紫微按农历、八字按节气。生日档案存账号，换手机也在。")
+                    .font(DS.FontToken.sub)
+                    .foregroundStyle(DS.ColorToken.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .riseIn(0)
+                BirthdayPickerView(profile: $store.profile).riseIn(1)
+                HStack(spacing: 8) {
+                    Image(systemName: store.birthProfileSynced
+                          ? "checkmark.circle.fill" : "arrow.triangle.2.circlepath")
+                        .foregroundStyle(store.birthProfileSynced
+                                         ? DS.ColorToken.brandRed
+                                         : DS.ColorToken.textSecondary)
+                    Text(store.birthProfileSynced ? "已同步到账号" : "改动会自动同步到账号")
+                        .font(DS.FontToken.sub)
+                        .foregroundStyle(DS.ColorToken.textSecondary)
+                    Spacer(minLength: 0)
+                    Button {
+                        saving = true
+                        message = nil
+                        Task { @MainActor in
+                            let ok = await store.saveBirthProfile()
+                            saving = false
+                            message = ok ? "生日档案已存到账号。" : "没同步上，联网后再试。"
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if saving { ProgressView() }
+                            Text("保存")
+                                .font(.system(size: 14, weight: .semibold))
+                        }
+                        .padding(.horizontal, 18)
+                        .frame(height: 38)
+                        .background(Color.primary, in: Capsule())
+                        .foregroundStyle(DS.ColorToken.onAccent)
+                    }
+                    .buttonStyle(PressableStyle())
+                    .disabled(saving)
+                    .accessibilityLabel("保存生日档案到账号")
+                }
+                .dsCard()
+                .riseIn(2)
+                if let message {
+                    Text(message)
+                        .font(DS.FontToken.sub)
+                        .foregroundStyle(DS.ColorToken.textSecondary)
+                        .accessibilityLabel("提示：\(message)")
+                }
+            }
+            .padding(.horizontal, DS.Spacing.page)
+            .padding(.top, 8)
+            .padding(.bottom, 36)
+        }
+        .background(DS.ColorToken.background)
+        .navigationTitle("生日档案")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - 编辑资料 / 首次登录资料引导
+
+/// 编辑资料页：选图上传（PhotosPicker -> POST /me/avatar）、
+/// 选预设头像（8 个）、昵称、生日档案入口，保存 PATCH /me。
+/// mode=.setup 是首次登录引导：可跳过，但昵称必填才算完成
+/// （profileSet）；生日走生日档案页入口（B 组 BirthdayPickerView）。
+struct EditProfileView: View {
+    enum Mode { case edit, setup }
+
+    let mode: Mode
+    @EnvironmentObject private var store: BubuStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var nicknameDraft = ""
+    /// 待保存的头像值（https 地址或 preset:<id>）；nil = 没改。
+    @State private var pendingAvatarUrl: String?
+    @State private var pickedImage: UIImage?
+    @State private var pickerItem: PhotosPickerItem?
+    @State private var saving = false
+    @State private var message: String?
+
+    private var trimmedNickname: String {
+        nicknameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    private var canSave: Bool {
+        !saving && !trimmedNickname.isEmpty
+    }
+    private var previewAvatarUrl: String {
+        pendingAvatarUrl ?? store.avatarUrl
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: DS.Spacing.cardGap) {
+                if mode == .setup {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("设置你的资料")
+                            .font(.system(size: 24, weight: .bold, design: .serif))
+                        Text("昵称必填，头像和生日可以之后再补。")
+                            .font(DS.FontToken.sub)
+                            .foregroundStyle(DS.ColorToken.textSecondary)
+                    }
+                    .riseIn(0)
+                }
+
+                avatarCard.riseIn(1)
+                nicknameCard.riseIn(2)
+
+                NavigationLink {
+                    BirthProfilePage()
+                } label: {
+                    HStack(spacing: 14) {
+                        Image(systemName: "calendar")
+                            .font(.system(size: 16))
+                            .frame(width: 38, height: 38)
+                            .background(Color.primary.opacity(0.05), in: Circle())
+                            .foregroundStyle(DS.ColorToken.textPrimary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("生日档案")
+                                .font(DS.FontToken.body)
+                                .foregroundStyle(DS.ColorToken.textPrimary)
+                            Text("\(store.profile.useLunar ? "农历" : "阳历") \(store.profile.year)-\(store.profile.month)-\(store.profile.day)，存账号")
+                                .font(DS.FontToken.caption)
+                                .foregroundStyle(DS.ColorToken.textSecondary)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(DS.ColorToken.textSecondary.opacity(0.6))
+                    }
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle())
+                .dsCard()
+                .riseIn(3)
+                .accessibilityLabel("生日档案")
+
+                if let message {
+                    Text(message)
+                        .font(DS.FontToken.sub)
+                        .foregroundStyle(.red)
+                        .accessibilityLabel("提示：\(message)")
+                }
+
+                Button {
+                    save()
+                } label: {
+                    HStack(spacing: 8) {
+                        if saving { ProgressView().tint(DS.ColorToken.onAccent) }
+                        Text(mode == .setup ? "完成" : "保存")
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 50)
+                    .background(canSave ? Color.primary : Color.primary.opacity(0.25),
+                                in: Capsule())
+                    .foregroundStyle(DS.ColorToken.onAccent)
+                }
+                .buttonStyle(PressableStyle())
+                .disabled(!canSave)
+                .riseIn(4)
+                .accessibilityLabel(mode == .setup ? "完成资料设置" : "保存资料")
+
+                if mode == .setup {
+                    Button {
+                        store.showProfileSetup = false
+                        dismiss()
+                    } label: {
+                        Text("先跳过")
+                            .font(.system(size: 14, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 44)
+                            .foregroundStyle(DS.ColorToken.textSecondary)
+                    }
+                    .buttonStyle(PressableStyle())
+                    .accessibilityLabel("跳过资料设置")
+                }
+            }
+            .padding(.horizontal, DS.Spacing.page)
+            .padding(.top, 12)
+            .padding(.bottom, 36)
+        }
+        .background(DS.ColorToken.background)
+        .navigationTitle(mode == .setup ? "设置资料" : "编辑资料")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if nicknameDraft.isEmpty { nicknameDraft = store.nickname }
+        }
+        .onChange(of: pickerItem) { _, item in
+            guard let item else { return }
+            Task { @MainActor in
+                if let data = try? await item.loadTransferable(type: Data.self),
+                   let image = UIImage(data: data) {
+                    pickedImage = image
+                    pendingAvatarUrl = nil
+                    message = nil
+                } else {
+                    message = "这张图读不出来，换一张试试。"
+                }
+            }
+        }
+    }
+
+    private var avatarCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SectionHeader(title: "头像")
+            HStack(spacing: 16) {
+                if let pickedImage {
+                    Image(uiImage: pickedImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 72, height: 72)
+                        .clipShape(Circle())
+                        .accessibilityHidden(true)
+                } else {
+                    AvatarView(avatarUrl: previewAvatarUrl,
+                               nickname: trimmedNickname, size: 72)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    PhotosPicker(selection: $pickerItem, matching: .images) {
+                        Text("从相册选图")
+                            .font(.system(size: 14, weight: .semibold))
+                            .padding(.horizontal, 18)
+                            .frame(height: 38)
+                            .background(Color.primary.opacity(0.05), in: Capsule())
+                            .foregroundStyle(DS.ColorToken.textPrimary)
+                    }
+                    .accessibilityLabel("从相册选头像图")
+                    Text("或选一个预设头像")
+                        .font(DS.FontToken.caption)
+                        .foregroundStyle(DS.ColorToken.textSecondary)
+                }
+                Spacer(minLength: 0)
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12),
+                                     count: 4),
+                      spacing: 12) {
+                ForEach(PresetAvatar.all) { preset in
+                    Button {
+                        pickedImage = nil
+                        pickerItem = nil
+                        pendingAvatarUrl = preset.avatarUrlValue
+                    } label: {
+                        Text(preset.emoji)
+                            .font(.system(size: 30))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 58)
+                            .background(preset.color.opacity(0.25), in: Circle())
+                            .overlay(
+                                Circle().stroke(
+                                    previewAvatarUrl == preset.avatarUrlValue
+                                        && pickedImage == nil
+                                        ? DS.ColorToken.brandRed : Color.clear,
+                                    lineWidth: 2.5))
+                    }
+                    .buttonStyle(PressableStyle())
+                    .accessibilityLabel("预设头像\(preset.emoji)")
+                    .accessibilityAddTraits(
+                        previewAvatarUrl == preset.avatarUrlValue && pickedImage == nil
+                            ? [.isSelected] : [])
+                }
+            }
+        }
+        .dsCard()
+    }
+
+    private var nicknameCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeader(title: "昵称")
+            TextField("给自己起个昵称", text: $nicknameDraft)
+                .font(DS.FontToken.body)
+                .submitLabel(.done)
+                .padding(.horizontal, 14)
+                .frame(height: 48)
+                .background(Color.primary.opacity(0.04),
+                            in: RoundedRectangle(cornerRadius: DS.Radius.small,
+                                                 style: .continuous))
+                .accessibilityLabel("昵称")
+            if trimmedNickname.isEmpty {
+                Text("昵称必填，填了才算资料设置完成。")
+                    .font(DS.FontToken.caption)
+                    .foregroundStyle(DS.ColorToken.textSecondary)
+            }
+        }
+        .dsCard()
+    }
+
+    private func save() {
+        guard canSave else { return }
+        saving = true
+        message = nil
+        Task { @MainActor in
+            defer { saving = false }
+            // 选了新图先上传拿 avatarUrl，再和昵称一起 PATCH。
+            var avatarToSave = pendingAvatarUrl
+            if let pickedImage {
+                guard let data = Self.avatarJPEGData(pickedImage) else {
+                    message = "这张图处理不了，换一张试试。"
+                    return
+                }
+                do {
+                    avatarToSave = try await APIClient.shared.uploadAvatar(
+                        imageData: data, contentType: "image/jpeg")
+                } catch {
+                    message = (error as? LocalizedError)?.errorDescription
+                        ?? "头像没传上去，再试一次。"
+                    return
+                }
+            }
+            let ok = await store.saveProfile(nickname: trimmedNickname,
+                                             avatarUrl: avatarToSave)
+            if ok {
+                store.showProfileSetup = false
+                dismiss()
+            } else {
+                message = "资料没存上，联网后再试。"
+            }
+        }
+    }
+
+    /// 头像图压到最长边 512 的 JPEG，上传不占流量。
+    private static func avatarJPEGData(_ image: UIImage) -> Data? {
+        let maxSide: CGFloat = 512
+        let size = image.size
+        let scale = min(1, maxSide / max(size.width, size.height))
+        let target = CGSize(width: size.width * scale, height: size.height * scale)
+        let renderer = UIGraphicsImageRenderer(size: target)
+        let resized = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: target))
+        }
+        return resized.jpegData(compressionQuality: 0.85)
     }
 }
 
@@ -928,8 +1409,8 @@ struct LoginView: View {
             do {
                 try await APIClient.shared.verifyEmail(email: email, code: code)
                 store.refreshLoginState()
-                store.syncCheckIn()
-                store.syncRemote()
+                // 全量拉账号数据覆盖本地；profileSet=false 时弹资料引导。
+                store.syncRemote(afterLogin: true)
                 dismiss()
             } catch {
                 message = (error as? LocalizedError)?.errorDescription ?? "验证码不对或过期了。"
@@ -952,8 +1433,7 @@ struct LoginView: View {
                 do {
                     try await APIClient.shared.loginWithApple(identityToken: token)
                     store.refreshLoginState()
-                    store.syncCheckIn()
-                    store.syncRemote()
+                    store.syncRemote(afterLogin: true)
                     dismiss()
                 } catch {
                     message = (error as? LocalizedError)?.errorDescription ?? "Apple 登录失败，稍后再试。"
