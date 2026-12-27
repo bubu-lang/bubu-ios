@@ -196,7 +196,7 @@ struct DivinationView: View {
                             } label: {
                                 schoolRow(school)
                             }
-                            .buttonStyle(PressableStyle())
+                            .buttonStyle(.plain)
                             if index < schools.count - 1 {
                                 Divider()
                                     .overlay(DS.ColorToken.separator)
