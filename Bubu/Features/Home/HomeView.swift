@@ -1099,6 +1099,9 @@ struct FriendsView: View {
     @State private var message: String?
     @State private var busy = false
     @State private var copiedCode = false
+    /// 举报 / 拉黑目标（长按行或行尾「···」菜单，build 9）。
+    @State private var reportTarget: APIClient.Friend?
+    @State private var blockTarget: APIClient.Friend?
 
     private var accepted: [APIClient.Friend] { friends.filter(\.isAccepted) }
     private var incoming: [APIClient.Friend] {
@@ -1126,6 +1129,7 @@ struct FriendsView: View {
                     inviteCodeCard
                     addFriendCard
                     compatEntry
+                    blockedEntry
                     if failed {
                         Text("好友列表没拉到，网络恢复后下拉重试。")
                             .font(DS.FontToken.sub)
@@ -1151,6 +1155,27 @@ struct FriendsView: View {
                 failed = false
                 message = nil
             }
+        }
+        .sheet(item: $reportTarget) { friend in
+            ReportUserView(friend: friend) {
+                message = "已举报\(displayName(friend))，我们会处理。"
+            }
+        }
+        .confirmationDialog(
+            "拉黑\(blockTarget.map { displayName($0) } ?? "")？",
+            isPresented: Binding(
+                get: { blockTarget != nil },
+                set: { if !$0 { blockTarget = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("拉黑", role: .destructive) {
+                if let blockTarget { block(blockTarget) }
+                blockTarget = nil
+            }
+            Button("取消", role: .cancel) { blockTarget = nil }
+        } message: {
+            Text("拉黑后对方会从你的好友列表里移除。之后可以在「已拉黑」里解除。")
         }
     }
 
@@ -1230,8 +1255,11 @@ struct FriendsView: View {
                     .buttonStyle(PressableStyle())
                     .disabled(busy)
                     .accessibilityLabel("拒绝\(displayName(friend))的好友请求")
+                    friendActionsMenu(friend)
                 }
                 .padding(.vertical, 10)
+                .contentShape(Rectangle())
+                .contextMenu { friendActions(friend) }
                 if index < incoming.count - 1 { rowDivider }
             }
         }
@@ -1269,8 +1297,11 @@ struct FriendsView: View {
                         .buttonStyle(PressableStyle())
                         .accessibilityLabel("与\(displayName(friend))合盘记录")
                     }
+                    friendActionsMenu(friend)
                 }
                 .padding(.vertical, 10)
+                .contentShape(Rectangle())
+                .contextMenu { friendActions(friend) }
                 if index < friendRows.count - 1 { rowDivider }
             }
         }
@@ -1332,7 +1363,7 @@ struct FriendsView: View {
             HStack(spacing: 10) {
                 TextField("输入朋友的邀请码", text: $inviteInput)
                     .font(DS.FontToken.body)
-                    .autocapitalization(.characters)
+                    .textInputAutocapitalization(.characters)
                     .autocorrectionDisabled()
                     .submitLabel(.done)
                     .padding(.horizontal, 14)
@@ -1389,6 +1420,65 @@ struct FriendsView: View {
         .buttonStyle(PressableStyle())
         .dsCard()
         .accessibilityLabel("合盘记录")
+    }
+
+    private var blockedEntry: some View {
+        NavigationLink {
+            BlockedUsersView()
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "person.slash")
+                    .font(.system(size: 16))
+                    .frame(width: 38, height: 38)
+                    .background(Color.primary.opacity(0.05), in: Circle())
+                    .foregroundStyle(DS.ColorToken.textPrimary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("已拉黑")
+                        .font(DS.FontToken.body)
+                        .foregroundStyle(DS.ColorToken.textPrimary)
+                    Text("查看拉黑的人，可以解除")
+                        .font(DS.FontToken.caption)
+                        .foregroundStyle(DS.ColorToken.textSecondary)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(DS.ColorToken.textSecondary.opacity(0.6))
+            }
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle())
+        .dsCard()
+        .accessibilityLabel("已拉黑")
+    }
+
+    /// 举报 / 拉黑：长按行（contextMenu）和行尾「···」共用同一组动作。
+    @ViewBuilder
+    private func friendActions(_ friend: APIClient.Friend) -> some View {
+        Button {
+            reportTarget = friend
+        } label: {
+            Label("举报", systemImage: "exclamationmark.bubble")
+        }
+        Button(role: .destructive) {
+            blockTarget = friend
+        } label: {
+            Label("拉黑", systemImage: "person.slash")
+        }
+    }
+
+    private func friendActionsMenu(_ friend: APIClient.Friend) -> some View {
+        Menu {
+            friendActions(friend)
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(DS.ColorToken.textSecondary)
+                .frame(width: 36, height: 36)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("\(displayName(friend))的更多操作，举报或拉黑")
     }
 
     private var rowDivider: some View {
@@ -1451,6 +1541,308 @@ struct FriendsView: View {
             } catch {
                 message = (error as? LocalizedError)?.errorDescription
                     ?? "没处理上，再试一次。"
+            }
+        }
+    }
+
+    /// 拉黑（POST /users/:id/block）：成功后从好友列表移除，
+    /// 可在「已拉黑」里解除；失败如实提示，人还留在列表里。
+    private func block(_ friend: APIClient.Friend) {
+        guard !busy else { return }
+        busy = true
+        message = nil
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                try await APIClient.shared.blockUser(id: friend.userId)
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    friends.removeAll { $0.userId == friend.userId }
+                }
+                message = "已拉黑\(displayName(friend))，可在「已拉黑」里解除。"
+                await load()
+            } catch {
+                message = (error as? LocalizedError)?.errorDescription
+                    ?? "拉黑没成功，再试一次。"
+            }
+        }
+    }
+}
+
+// MARK: - 举报 / 已拉黑（build 9）
+
+/// 举报一位用户：选原因（可补充说明，拼进 reason）后提交
+/// POST /users/:id/report。成功回调给朋友页显示提示。
+struct ReportUserView: View {
+    let friend: APIClient.Friend
+    var onReported: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var reason = ""
+    @State private var detail = ""
+    @State private var sending = false
+    @State private var errorMessage: String?
+
+    private let reasons = ["骚扰辱骂", "垃圾广告", "冒充他人", "不当内容", "其他"]
+
+    private var displayName: String {
+        let name = friend.nickname?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return name.isEmpty ? "卜卜用户" : name
+    }
+    private var canSend: Bool { !sending && !reason.isEmpty }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: DS.Spacing.cardGap) {
+                    HStack(spacing: 14) {
+                        AvatarView(avatarUrl: friend.avatarUrl ?? "",
+                                   nickname: friend.nickname ?? "", size: 44)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("举报\(displayName)")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(DS.ColorToken.textPrimary)
+                            Text("选一个原因，我们会核查处理。")
+                                .font(DS.FontToken.caption)
+                                .foregroundStyle(DS.ColorToken.textSecondary)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .dsCard()
+                    .riseIn(0)
+
+                    VStack(alignment: .leading, spacing: 0) {
+                        SectionHeader(title: "举报原因").padding(.bottom, 2)
+                        ForEach(Array(reasons.enumerated()), id: \.offset) { index, option in
+                            Button {
+                                reason = option
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: reason == option
+                                          ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 18))
+                                        .foregroundStyle(reason == option
+                                                         ? DS.ColorToken.brandRed
+                                                         : DS.ColorToken.textSecondary)
+                                    Text(option)
+                                        .font(DS.FontToken.body)
+                                        .foregroundStyle(DS.ColorToken.textPrimary)
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.vertical, 11)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(PressableStyle())
+                            .accessibilityLabel("举报原因：\(option)")
+                            .accessibilityAddTraits(reason == option ? [.isSelected] : [])
+                            if index < reasons.count - 1 {
+                                Divider()
+                                    .overlay(DS.ColorToken.separator)
+                                    .padding(.leading, 30)
+                            }
+                        }
+                    }
+                    .dsCard()
+                    .riseIn(1)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        SectionHeader(title: "补充说明（可选）")
+                        TextField("具体发生了什么", text: $detail, axis: .vertical)
+                            .font(DS.FontToken.body)
+                            .lineLimit(3...6)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(Color.primary.opacity(0.04),
+                                        in: RoundedRectangle(cornerRadius: DS.Radius.small,
+                                                             style: .continuous))
+                            .accessibilityLabel("补充说明，可选")
+                    }
+                    .dsCard()
+                    .riseIn(2)
+
+                    if let errorMessage {
+                        Text(errorMessage)
+                            .font(DS.FontToken.sub)
+                            .foregroundStyle(.red)
+                            .accessibilityLabel("提示：\(errorMessage)")
+                    }
+
+                    Button {
+                        send()
+                    } label: {
+                        HStack(spacing: 8) {
+                            if sending { ProgressView().tint(.white) }
+                            Text("提交举报")
+                                .font(.system(size: 15, weight: .semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 50)
+                        .background(canSend ? DS.ColorToken.brandRed
+                                            : DS.ColorToken.brandRed.opacity(0.35),
+                                    in: Capsule())
+                        .foregroundStyle(.white)
+                    }
+                    .buttonStyle(PressableStyle())
+                    .disabled(!canSend)
+                    .riseIn(3)
+                    .accessibilityLabel("提交举报")
+                }
+                .padding(.horizontal, DS.Spacing.page)
+                .padding(.top, 8)
+                .padding(.bottom, 36)
+            }
+            .background(DS.ColorToken.background)
+            .navigationTitle("举报")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func send() {
+        guard canSend else { return }
+        sending = true
+        errorMessage = nil
+        let trimmedDetail = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fullReason = trimmedDetail.isEmpty ? reason : "\(reason)：\(trimmedDetail)"
+        Task { @MainActor in
+            defer { sending = false }
+            do {
+                try await APIClient.shared.reportUser(id: friend.userId,
+                                                      reason: fullReason)
+                onReported()
+                dismiss()
+            } catch {
+                errorMessage = (error as? LocalizedError)?.errorDescription
+                    ?? "举报没提交上，联网后再试。"
+            }
+        }
+    }
+}
+
+/// 已拉黑列表（GET /blocks）：可解除拉黑（DELETE /users/:id/block）。
+/// 朋友页和「我的 > 设置」共用。
+struct BlockedUsersView: View {
+    @State private var blocked: [APIClient.BlockedUser] = []
+    @State private var loaded = false
+    @State private var failed = false
+    @State private var busyId: String?
+    @State private var message: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: DS.Spacing.cardGap) {
+                Text("拉黑的人不会出现在你的好友列表里。解除拉黑后，可以重新用邀请码加好友。")
+                    .font(DS.FontToken.sub)
+                    .foregroundStyle(DS.ColorToken.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .riseIn(0)
+
+                VStack(alignment: .leading, spacing: 0) {
+                    SectionHeader(title: "已拉黑").padding(.bottom, 2)
+                    if !loaded {
+                        LoadingView(message: "拉黑列表加载中…")
+                    } else if failed {
+                        EmptyStateView(icon: "wifi.slash",
+                                       title: "列表没拉到",
+                                       message: "网络不通或服务器开小差，稍后再试。",
+                                       actionTitle: "重试") {
+                            loaded = false
+                            Task { await load() }
+                        }
+                    } else if blocked.isEmpty {
+                        EmptyStateView(icon: "person.slash",
+                                       title: "没有拉黑的人",
+                                       message: "在朋友列表长按一个人，可以举报或拉黑。")
+                    } else {
+                        ForEach(Array(blocked.enumerated()), id: \.element.id) { index, user in
+                            HStack(spacing: 14) {
+                                AvatarView(avatarUrl: user.avatarUrl ?? "",
+                                           nickname: user.nickname ?? "", size: 44)
+                                Text(displayName(user))
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(DS.ColorToken.textPrimary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 0)
+                                Button {
+                                    unblock(user)
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        if busyId == user.userId {
+                                            ProgressView()
+                                        }
+                                        Text("解除拉黑")
+                                            .font(.system(size: 13, weight: .semibold))
+                                    }
+                                    .padding(.horizontal, 16)
+                                    .frame(height: 34)
+                                    .background(Color.primary.opacity(0.05), in: Capsule())
+                                    .foregroundStyle(DS.ColorToken.textPrimary)
+                                }
+                                .buttonStyle(PressableStyle())
+                                .disabled(busyId != nil)
+                                .accessibilityLabel("解除拉黑\(displayName(user))")
+                            }
+                            .padding(.vertical, 10)
+                            if index < blocked.count - 1 {
+                                Divider()
+                                    .overlay(DS.ColorToken.separator)
+                                    .padding(.leading, 58)
+                            }
+                        }
+                    }
+                }
+                .dsCard()
+                .riseIn(1)
+
+                if let message {
+                    Text(message)
+                        .font(DS.FontToken.sub)
+                        .foregroundStyle(DS.ColorToken.textSecondary)
+                        .accessibilityLabel("提示：\(message)")
+                }
+            }
+            .padding(.horizontal, DS.Spacing.page)
+            .padding(.top, 8)
+            .padding(.bottom, 36)
+        }
+        .background(DS.ColorToken.background)
+        .navigationTitle("已拉黑")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+    }
+
+    private func displayName(_ user: APIClient.BlockedUser) -> String {
+        let name = user.nickname?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return name.isEmpty ? "卜卜用户" : name
+    }
+
+    private func load() async {
+        do {
+            blocked = try await APIClient.shared.blocks()
+            failed = false
+        } catch {
+            failed = blocked.isEmpty
+        }
+        loaded = true
+    }
+
+    private func unblock(_ user: APIClient.BlockedUser) {
+        guard busyId == nil else { return }
+        busyId = user.userId
+        message = nil
+        Task { @MainActor in
+            defer { busyId = nil }
+            do {
+                try await APIClient.shared.unblockUser(id: user.userId)
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    blocked.removeAll { $0.userId == user.userId }
+                }
+                message = "已解除拉黑\(displayName(user))。"
+            } catch {
+                message = (error as? LocalizedError)?.errorDescription
+                    ?? "没解除上，再试一次。"
             }
         }
     }
