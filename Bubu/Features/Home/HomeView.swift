@@ -30,6 +30,7 @@ final class HomeViewModel: ObservableObject {
             daily = (line: verse.text, source: verse.source)
             remoteDailyID = verse.id
             remoteLikeCount = verse.likeCount
+            liked = verse.liked ?? false
             dailyBookId = verse.bookId
             dailyChapterId = verse.chapterId
             dailyBookTitle = verse.bookTitle
@@ -44,14 +45,32 @@ final class HomeViewModel: ObservableObject {
         }
     }
 
+    @Published var likeError: String?
+
     func toggleLike() {
+        guard let id = remoteDailyID, APIClient.shared.isLoggedIn else { return }
+        let wasLiked = liked
+        let oldCount = remoteLikeCount
         liked.toggle()
-        if liked, let id = remoteDailyID, APIClient.shared.isLoggedIn {
-            Task { try? await APIClient.shared.likeDaily(id: id) }
+        if let count = remoteLikeCount {
+            remoteLikeCount = max(0, count + (liked ? 1 : -1))
         }
         heartScale = 1.45
         withAnimation(.spring(response: 0.35, dampingFraction: 0.45)) {
             heartScale = 1
+        }
+        Task { @MainActor in
+            do {
+                if liked {
+                    try await APIClient.shared.likeDaily(id: id)
+                } else {
+                    try await APIClient.shared.unlikeDaily(id: id)
+                }
+            } catch {
+                liked = wasLiked
+                remoteLikeCount = oldCount
+                likeError = "点赞没同步上，再试一次。"
+            }
         }
     }
 
@@ -80,6 +99,7 @@ struct HomeView: View {
     @State private var showDailyChapter = false  // 「更多 > 阅读整篇」跳转
     @State private var showLogin = false        // 未登录点赞时引导登录
     @State private var showCopiedToast = false  // 复制成功提示
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var greeting: String {
         let hour = Calendar.current.component(.hour, from: Date())
@@ -145,9 +165,18 @@ struct HomeView: View {
                 await viewModel.load()
             }
             .onChange(of: store.isLoggedIn) { _, loggedIn in
-                if !loggedIn {
+                if loggedIn {
+                    Task { await viewModel.load() }
+                } else {
                     viewModel.resetUserState()
                 }
+            }
+            .alert("没同步上", isPresented: Binding(
+                get: { viewModel.likeError != nil },
+                set: { if !$0 { viewModel.likeError = nil } })) {
+                Button("知道了", role: .cancel) { viewModel.likeError = nil }
+            } message: {
+                Text(viewModel.likeError ?? "")
             }
         }
     }
@@ -203,6 +232,7 @@ struct HomeView: View {
             Text(greeting)
                 .font(DS.FontToken.greeting)
                 .lineLimit(1)
+                .minimumScaleFactor(0.75)
             Spacer()
             Button {
                 if !store.checkedInToday {
@@ -219,6 +249,8 @@ struct HomeView: View {
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(DS.ColorToken.textPrimary)
                 }
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle())
             .accessibilityLabel(store.checkedInToday
@@ -231,9 +263,11 @@ struct HomeView: View {
                 Image(systemName: "bell")
                     .font(.system(size: 20))
                     .foregroundStyle(DS.ColorToken.textPrimary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle())
-            .padding(.leading, 16)
+            .padding(.leading, 4)
             .accessibilityLabel("通知提醒设置")
 
             NavigationLink {
@@ -242,9 +276,11 @@ struct HomeView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 20))
                     .foregroundStyle(DS.ColorToken.textPrimary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle())
-            .padding(.leading, 16)
+            .padding(.leading, 4)
             .accessibilityLabel("发现")
         }
         .padding(.bottom, 2)
@@ -299,6 +335,7 @@ struct HomeView: View {
         }
         .aspectRatio(1 / 0.7, contentMode: .fit)
         .onAppear {
+            guard !reduceMotion else { return }
             withAnimation(.easeInOut(duration: 8).repeatForever(autoreverses: true)) {
                 breathing = true
             }
@@ -321,7 +358,7 @@ struct HomeView: View {
                 heroActionLabel(
                     icon: viewModel.liked ? "heart.fill" : "heart",
                     text: viewModel.remoteLikeCount.map {
-                        HomeViewModel.countText($0 + (viewModel.liked ? 1 : 0))
+                        HomeViewModel.countText($0)
                     } ?? "点赞",
                     tint: viewModel.liked ? DS.ColorToken.brandRed : .white,
                     scale: viewModel.heartScale)
@@ -364,7 +401,8 @@ struct HomeView: View {
                 .font(.system(size: 13))
                 .foregroundStyle(.white)
         }
-        .padding(.vertical, 4)
+        .padding(.horizontal, 6)
+        .frame(minHeight: 44)
         .contentShape(Rectangle())
     }
 
@@ -421,36 +459,45 @@ struct HomeView: View {
     // MARK: 今日人设卡
 
     private var personaCard: some View {
-        HStack(spacing: 16) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text("今日人设")
-                    .font(DS.FontToken.sub)
-                    .foregroundStyle(DS.ColorToken.textSecondary)
-                Text(viewModel.persona.title)
-                    .font(.system(size: 22, weight: .bold, design: .serif))
-                Text(viewModel.persona.line)
-                    .font(DS.FontToken.sub)
-                    .foregroundStyle(DS.ColorToken.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-            ShareLink(item: "【卜卜】我今天是\(viewModel.persona.title)：\(viewModel.persona.line)") {
+        ShareLink(item: "【卜卜】我今天是\(viewModel.persona.title)：\(viewModel.persona.line)") {
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("今日人设")
+                        .font(DS.FontToken.sub)
+                        .foregroundStyle(DS.ColorToken.textSecondary)
+                    Text(viewModel.persona.title)
+                        .font(.system(size: 22, weight: .bold, design: .serif))
+                        .foregroundStyle(DS.ColorToken.textPrimary)
+                    Text(viewModel.persona.line)
+                        .font(DS.FontToken.sub)
+                        .foregroundStyle(DS.ColorToken.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 0)
                 Image(systemName: "square.and.arrow.up")
                     .font(.system(size: 17))
                     .foregroundStyle(DS.ColorToken.textPrimary)
-                    .frame(width: 42, height: 42)
+                    .frame(width: 44, height: 44)
                     .background(Color.primary.opacity(0.05), in: Circle())
             }
-            .accessibilityLabel("分享今日人设卡")
+            .dsCard()
+            .contentShape(Rectangle())
         }
-        .dsCard()
+        .buttonStyle(PressableStyle())
+        .accessibilityLabel("分享今日人设卡，\(viewModel.persona.title)")
     }
 
     // MARK: 继续计划卡（/plans 第一个 + 真进度；拉不到本地计划兜底，进度同样是真的）
 
     private var planCard: some View {
         Group {
-            if let remote = viewModel.remotePlans.first {
+            if let remote = viewModel.remotePlans.first(where: {
+                let done = store.planDone($0.id).count
+                return done > 0 && done < $0.days
+            }) ?? viewModel.remotePlans.first(where: {
+                store.planDone($0.id).count < $0.days
+            }) ?? viewModel.remotePlans.first {
                 let done = store.planDone(remote.id)
                 planCardBody(
                     header: done.isEmpty ? "开始计划" : "继续计划",
@@ -461,7 +508,10 @@ struct HomeView: View {
                     fraction: remote.days > 0
                         ? Double(done.count) / Double(remote.days) : 0,
                     plan: Plan(remote: remote))
-            } else if let local = PlanData.plans.first {
+            } else if let local = PlanData.plans.first(where: {
+                let done = store.planDone($0.id).count
+                return done > 0 && done < $0.days
+            }) ?? PlanData.plans.first {
                 let done = store.planDone(local.id)
                 planCardBody(
                     header: done.isEmpty ? "开始计划" : "继续计划",
