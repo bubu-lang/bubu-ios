@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 今日页：照 YouVersion Home 骨架——
 /// 「今日|朋友」页签 / 问候+连卜 / 每日一卜大图卡 / 引导静心卡 / 人设卡 / 继续计划卡。
@@ -7,11 +8,15 @@ import SwiftUI
 @MainActor
 final class HomeViewModel: ObservableObject {
     @Published var liked = false
-    @Published var favoritedDaily = false
     @Published var heartScale: CGFloat = 1
     /// 先本地兜底，后端每日一卜拉到后替换；拉不到不白屏。
     @Published var daily = Calc.dailyLine()
     @Published var remoteDailyID: String?
+    /// 每日一卜所在书/章节（后端 /daily 返回）；nil 时「更多」里不显示阅读整篇。
+    @Published var dailyBookId: String?
+    @Published var dailyChapterId: String?
+    @Published var dailyBookTitle: String?
+    @Published var dailyChapterTitle: String?
     /// 后端真实点赞数；nil = 没拉到，界面隐藏数字。
     @Published var remoteLikeCount: Int?
     /// 后端计划（/plans）；空 = 没拉到/暂无，界面用本地计划兜底。
@@ -25,10 +30,10 @@ final class HomeViewModel: ObservableObject {
             daily = (line: verse.text, source: verse.source)
             remoteDailyID = verse.id
             remoteLikeCount = verse.likeCount
-            if APIClient.shared.isLoggedIn,
-               let favs = try? await APIClient.shared.favorites() {
-                favoritedDaily = favs.contains { $0.kind == "daily" && $0.refId == verse.id }
-            }
+            dailyBookId = verse.bookId
+            dailyChapterId = verse.chapterId
+            dailyBookTitle = verse.bookTitle
+            dailyChapterTitle = verse.chapterTitle
         }
         if let plans = try? await APIClient.shared.plans(), !plans.isEmpty {
             remotePlans = plans
@@ -50,18 +55,14 @@ final class HomeViewModel: ObservableObject {
         }
     }
 
-    /// 收藏每日一卜：同步后端 favorites（kind=daily）；未登录/没拉到 id 时只本地状态。
-    func toggleDailyFavorite() {
-        favoritedDaily.toggle()
-        guard let id = remoteDailyID, APIClient.shared.isLoggedIn else { return }
-        let adding = favoritedDaily
-        Task {
-            if adding {
-                try? await APIClient.shared.addFavorite(kind: "daily", refId: id)
-            } else {
-                try? await APIClient.shared.removeFavorite(kind: "daily", refId: id)
-            }
-        }
+    /// 退出账号后清掉与账号相关的本地状态（点赞），回未登录态。
+    func resetUserState() {
+        liked = false
+    }
+
+    /// 「阅读整篇」目标是否齐全（后端给了书/章 id 才显示入口，不造假跳转）。
+    var canReadFullChapter: Bool {
+        !(dailyBookId ?? "").isEmpty && !(dailyChapterId ?? "").isEmpty
     }
 
     static func countText(_ n: Int) -> String {
@@ -75,7 +76,10 @@ struct HomeView: View {
     @EnvironmentObject private var store: BubuStore
     @StateObject private var viewModel = HomeViewModel()
     @State private var tab = 0            // 0 今日 / 1 朋友
-    @State private var breathing = false  // 大图卡图片呼吸缩放
+    @State private var breathing = false  // 每日一卜卡图片呼吸缩放
+    @State private var showDailyChapter = false  // 「更多 > 阅读整篇」跳转
+    @State private var showLogin = false        // 未登录点赞时引导登录
+    @State private var showCopiedToast = false  // 复制成功提示
 
     private var greeting: String {
         let hour = Calendar.current.component(.hour, from: Date())
@@ -86,8 +90,7 @@ struct HomeView: View {
         case 14..<18: word = "下午好"
         default: word = "晚上好"
         }
-        let name = store.nickname == "卜友" ? "Lang" : store.nickname
-        return "\(word)，\(name)"
+        return "\(word)，\(store.nickname)"
     }
 
     var body: some View {
@@ -111,9 +114,58 @@ struct HomeView: View {
             }
             .background(DS.ColorToken.background)
             .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(isPresented: $showDailyChapter) {
+                if let bookId = viewModel.dailyBookId,
+                   let chapterId = viewModel.dailyChapterId {
+                    ChapterView(bookId: bookId,
+                                bookTitle: viewModel.dailyBookTitle ?? viewModel.daily.source,
+                                chapterId: chapterId,
+                                chapterTitle: viewModel.dailyChapterTitle ?? "整篇")
+                }
+            }
+            .sheet(isPresented: $showLogin) {
+                LoginView()
+                    .environmentObject(store)
+            }
+            .overlay(alignment: .bottom) {
+                if showCopiedToast {
+                    Text("已复制")
+                        .font(.system(size: 14, weight: .semibold))
+                        .padding(.horizontal, 18)
+                        .frame(height: 38)
+                        .background(Color.primary, in: Capsule())
+                        .foregroundStyle(DS.ColorToken.onAccent)
+                        .padding(.bottom, 24)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .accessibilityLabel("已复制到剪贴板")
+                }
+            }
             .task {
                 store.syncRemote()
                 await viewModel.load()
+            }
+            .onChange(of: store.isLoggedIn) { _, loggedIn in
+                if !loggedIn {
+                    viewModel.resetUserState()
+                }
+            }
+        }
+    }
+
+    /// 每日一卜分享/复制文本。
+    private var dailyShareText: String {
+        "【卜卜·每日一卜】\(viewModel.daily.line) —— \(viewModel.daily.source)"
+    }
+
+    private func copyDaily() {
+        UIPasteboard.general.string = dailyShareText
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+            showCopiedToast = true
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            withAnimation(.easeOut(duration: 0.25)) {
+                showCopiedToast = false
             }
         }
     }
@@ -173,10 +225,16 @@ struct HomeView: View {
                                 ? "连卜 \(store.streak) 天，今天已卜"
                                 : "连卜 \(store.streak) 天，点一下打卡")
 
-            Image(systemName: "bell")
-                .font(.system(size: 20))
-                .padding(.leading, 16)
-                .accessibilityLabel("通知")
+            NavigationLink {
+                NotificationSettingsView()
+            } label: {
+                Image(systemName: "bell")
+                    .font(.system(size: 20))
+                    .foregroundStyle(DS.ColorToken.textPrimary)
+            }
+            .buttonStyle(PressableStyle())
+            .padding(.leading, 16)
+            .accessibilityLabel("通知提醒设置")
 
             NavigationLink {
                 DiscoverView()
@@ -192,7 +250,7 @@ struct HomeView: View {
         .padding(.bottom, 2)
     }
 
-    // MARK: 每日一卜大图卡
+    // MARK: 每日一卜卡（高度约为卡宽 0.7，比 build5 的 1.05 矮约 1/3）
 
     private var dailyHeroCard: some View {
         GeometryReader { geo in
@@ -200,7 +258,7 @@ struct HomeView: View {
                 Image("daily-marble")
                     .resizable()
                     .scaledToFill()
-                    .frame(width: geo.size.width, height: geo.size.width * 1.05)
+                    .frame(width: geo.size.width, height: geo.size.width * 0.7)
                     .scaleEffect(breathing ? 1.06 : 1.0)
                     .clipped()
 
@@ -214,32 +272,32 @@ struct HomeView: View {
 
                 VStack(alignment: .leading, spacing: 0) {
                     Text("每日一卜")
-                        .font(.system(size: 13))
+                        .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.85))
                     Text(viewModel.daily.source)
-                        .font(.system(size: 17, weight: .bold))
+                        .font(.system(size: 16, weight: .bold))
                         .foregroundStyle(.white)
-                        .padding(.top, 3)
+                        .padding(.top, 2)
 
                     Spacer()
 
                     Text(viewModel.daily.line)
-                        .font(DS.FontToken.verse)
+                        .font(.system(size: 24, weight: .semibold, design: .serif))
                         .foregroundStyle(.white)
-                        .lineSpacing(8)
+                        .lineSpacing(6)
                         .fixedSize(horizontal: false, vertical: true)
 
                     Spacer()
 
                     heroActions
                 }
-                .padding(20)
+                .padding(18)
             }
-            .frame(height: geo.size.width * 1.05)
+            .frame(height: geo.size.width * 0.7)
             .clipShape(RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous))
             .shadow(color: .black.opacity(0.12), radius: 14, y: 4)
         }
-        .aspectRatio(1 / 1.05, contentMode: .fit)
+        .aspectRatio(1 / 0.7, contentMode: .fit)
         .onAppear {
             withAnimation(.easeInOut(duration: 8).repeatForever(autoreverses: true)) {
                 breathing = true
@@ -248,57 +306,65 @@ struct HomeView: View {
         .accessibilityElement(children: .contain)
     }
 
+    /// 卡片底部：左点赞（真接口），右横三点「更多」菜单（阅读整篇/分享/复制）。
     private var heroActions: some View {
         HStack(spacing: 0) {
-            // 点赞数只显示后端真数；没拉到就只显示心，不显示假基数。
-            heroAction(icon: viewModel.liked ? "heart.fill" : "heart",
-                       text: viewModel.remoteLikeCount.map {
-                           HomeViewModel.countText($0 + (viewModel.liked ? 1 : 0))
-                       } ?? "",
-                       tint: viewModel.liked ? DS.ColorToken.brandRed : .white,
-                       scale: viewModel.heartScale,
-                       label: viewModel.liked ? "已点赞" : "点赞每日一卜") {
-                viewModel.toggleLike()
-            }
-            heroAction(icon: viewModel.favoritedDaily ? "bookmark.fill" : "bookmark",
-                       text: viewModel.favoritedDaily ? "已收藏" : "收藏",
-                       tint: .white, scale: 1,
-                       label: viewModel.favoritedDaily ? "取消收藏每日一卜" : "收藏每日一卜") {
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.6)) {
-                    viewModel.toggleDailyFavorite()
+            // 点赞数只显示后端真数；没拉到就只显示「点赞」，不显示假基数。
+            // 未登录点赞先引导登录，不本地假装点上。
+            Button {
+                if store.isLoggedIn {
+                    viewModel.toggleLike()
+                } else {
+                    showLogin = true
                 }
+            } label: {
+                heroActionLabel(
+                    icon: viewModel.liked ? "heart.fill" : "heart",
+                    text: viewModel.remoteLikeCount.map {
+                        HomeViewModel.countText($0 + (viewModel.liked ? 1 : 0))
+                    } ?? "点赞",
+                    tint: viewModel.liked ? DS.ColorToken.brandRed : .white,
+                    scale: viewModel.heartScale)
             }
-            ShareLink(item: "【卜卜·每日一卜】\(viewModel.daily.line) —— \(viewModel.daily.source)") {
-                heroActionLabel(icon: "square.and.arrow.up", text: "分享图", tint: .white, scale: 1)
-            }
-            .frame(maxWidth: .infinity)
-            .accessibilityLabel("分享每日一卜")
-        }
-    }
+            .buttonStyle(PressableStyle())
+            .accessibilityLabel(viewModel.liked ? "已点赞" : "点赞每日一卜")
 
-    private func heroAction(icon: String, text: String, tint: Color, scale: CGFloat,
-                            label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            heroActionLabel(icon: icon, text: text, tint: tint, scale: scale)
+            Spacer()
+
+            Menu {
+                if viewModel.canReadFullChapter {
+                    Button {
+                        showDailyChapter = true
+                    } label: {
+                        Label("阅读整篇", systemImage: "book")
+                    }
+                }
+                ShareLink(item: dailyShareText) {
+                    Label("分享", systemImage: "square.and.arrow.up")
+                }
+                Button {
+                    copyDaily()
+                } label: {
+                    Label("复制", systemImage: "doc.on.doc")
+                }
+            } label: {
+                heroActionLabel(icon: "ellipsis", text: "更多", tint: .white, scale: 1)
+            }
+            .accessibilityLabel("更多：阅读整篇、分享、复制")
         }
-        .buttonStyle(PressableStyle())
-        .frame(maxWidth: .infinity)
-        .accessibilityLabel(label)
     }
 
     private func heroActionLabel(icon: String, text: String, tint: Color, scale: CGFloat) -> some View {
-        VStack(spacing: 4) {
+        HStack(spacing: 6) {
             Image(systemName: icon)
-                .font(.system(size: 20))
+                .font(.system(size: 19))
                 .foregroundStyle(tint)
                 .scaleEffect(scale)
-            if !text.isEmpty {
-                Text(text)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white)
-            }
+            Text(text)
+                .font(.system(size: 13))
+                .foregroundStyle(.white)
         }
-        .frame(maxWidth: .infinity)
+        .padding(.vertical, 4)
         .contentShape(Rectangle())
     }
 
@@ -467,8 +533,8 @@ struct HomeView: View {
             SectionHeader(title: "朋友动态")
             EmptyStateView(icon: "person.2",
                            title: "还没有朋友动态",
-                           message: "邀请朋友一起卜，连卜会互相看见。")
-            ShareLink(item: "来卜卜一起每日一卜，连卜互相看见。") {
+                           message: "朋友动态还没上线，先邀请朋友一起来卜。")
+            ShareLink(item: "来卜卜一起每日一卜。") {
                 Text("邀请朋友")
                     .font(.system(size: 14, weight: .semibold))
                     .frame(maxWidth: .infinity)
