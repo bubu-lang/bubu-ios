@@ -48,6 +48,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 }
 
 struct RootView: View {
+    @EnvironmentObject private var store: BubuStore
+
     var body: some View {
         TabView {
             HomeView()
@@ -62,5 +64,12 @@ struct RootView: View {
                 .tabItem { Label(String(localized: "tab.profile"), systemImage: "person") }
         }
         .tint(Color.primary)
+        // 首次登录且资料未设置（profileSet=false）：弹资料引导，可跳过。
+        .sheet(isPresented: $store.showProfileSetup) {
+            NavigationStack {
+                EditProfileView(mode: .setup)
+            }
+            .environmentObject(store)
+        }
     }
 }
