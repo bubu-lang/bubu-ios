@@ -9,15 +9,13 @@ final class DivinationViewModel: ObservableObject {
     @Published var name: String = ""
     @Published var detail: String = ""
     @Published var coinText: String = ""
-    @Published var tarotDraws: [Calc.TarotDraw] = []
-    @Published var pillars: (year: String, month: String, day: String, hour: String)?
     @Published var isLoading = false
     @Published var errorMessage: String?
     @Published var backendChart: String?
     @Published var backendInterpretation: String?
     @Published var backendCached = false
 
-    /// 提交后端：排盘（确定性计算）+ AI 解读。未登录/失败时给出可读提示，本地结果保留。
+    /// 提交后端：排盘（确定性计算）+ AI 解读。调用方已做登录门控（未登录弹登录、不执行）。
     func submitBackend(school: School, profile: BirthProfile) {
         guard !isLoading else { return }
         isLoading = true
@@ -66,17 +64,6 @@ final class DivinationViewModel: ObservableObject {
         }
     }
 
-    func drawTarot() {
-        tarotDraws = Calc.drawTarot(question: question)
-    }
-
-    /// 本地八字示例（离线兜底）；后端排盘解读走 submitBackend。
-    func calcBazi(profile: BirthProfile) {
-        let cal = Calendar(identifier: .gregorian)
-        let date = cal.date(from: DateComponents(year: profile.year, month: profile.month, day: profile.day)) ?? Date()
-        let hourIndex = Calc.branches.firstIndex { profile.hourBranch.hasPrefix($0) } ?? 7
-        pillars = Calc.fourPillars(solar: date, hourBranchIndex: hourIndex)
-    }
 }
 
 
@@ -312,6 +299,18 @@ struct SchoolDetailView: View {
     @EnvironmentObject private var store: BubuStore
     @StateObject private var viewModel = DivinationViewModel()
     @State private var showLogin = false
+    /// 生日草稿：未登录时只存在本页状态里，不写 store 不落盘；
+    /// 登录后编辑才同步回生日档案（store.profile）。
+    @State private var draftProfile = BirthProfile()
+    @State private var didInitDraft = false
+
+    private var draftBinding: Binding<BirthProfile> {
+        Binding(get: { draftProfile },
+                set: { newValue in
+                    draftProfile = newValue
+                    if store.isLoggedIn { store.profile = newValue }
+                })
+    }
 
     var body: some View {
         ScrollView {
@@ -349,7 +348,17 @@ struct SchoolDetailView: View {
             LoginView().environmentObject(store)
         }
         .onChange(of: store.isLoggedIn) { _, loggedIn in
-            if loggedIn { viewModel.errorMessage = nil }
+            if loggedIn {
+                viewModel.errorMessage = nil
+                // 登录前填的草稿登录后落进生日档案。
+                store.profile = draftProfile
+            }
+        }
+        .onAppear {
+            if !didInitDraft {
+                draftProfile = store.profile
+                didInitDraft = true
+            }
         }
     }
 
@@ -363,7 +372,7 @@ struct SchoolDetailView: View {
     private var schoolInputs: some View {
         VStack(alignment: .leading, spacing: 12) {
             if needsBirth {
-                BirthInputView(profile: $store.profile)
+                BirthdayPickerView(profile: draftBinding)
             }
             if ["xingming", "indian-numerology", "numerology"].contains(school.id) {
                 inputField("要看的名字", text: $viewModel.name)
@@ -445,7 +454,7 @@ struct SchoolDetailView: View {
                         ? "先写一个要测的字。" : "先填要看的名字。"
                     return
                 }
-                viewModel.submitBackend(school: school, profile: store.profile)
+                viewModel.submitBackend(school: school, profile: draftProfile)
             } label: {
                 HStack(spacing: 8) {
                     if viewModel.isLoading {
@@ -526,136 +535,51 @@ struct SchoolDetailView: View {
             .joined(separator: "\n\n")
     }
 
-    private var tarotSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            TextField("心中所问之事（可空）", text: $viewModel.question)
-                .font(DS.FontToken.body)
-                .padding(.horizontal, 14)
-                .frame(height: 48)
-                .background(DS.ColorToken.card,
-                            in: RoundedRectangle(cornerRadius: DS.Radius.small, style: .continuous))
-                .accessibilityLabel("心中所问之事")
-            Button {
-                withAnimation(.spring(response: 0.45, dampingFraction: 0.8)) {
-                    viewModel.drawTarot()
-                }
-            } label: {
-                Text("抽三张牌")
-                    .font(.system(size: 15, weight: .semibold))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 50)
-                    .background(Color.primary, in: Capsule())
-                    .foregroundStyle(DS.ColorToken.onAccent)
-            }
-            .buttonStyle(PressableStyle())
-
-            if viewModel.tarotDraws.isEmpty {
-                EmptyStateView(icon: "rectangle.stack",
-                               title: "还没抽牌",
-                               message: "同问同日结果不变，明天再来。")
-                    .dsCard()
-            } else {
-                ForEach(Array(viewModel.tarotDraws.enumerated()), id: \.element.id) { index, draw in
-                    HStack {
-                        Text(draw.position)
-                            .font(DS.FontToken.sub)
-                            .foregroundStyle(DS.ColorToken.textSecondary)
-                        Spacer()
-                        Text(draw.card + (draw.reversed ? " · 逆位" : " · 正位"))
-                            .font(.system(size: 17, weight: .semibold, design: .serif))
-                    }
-                    .dsCard()
-                    .riseIn(index)
-                    .accessibilityElement(children: .combine)
-                }
-            }
-        }
-    }
-
-    private var baziSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            BirthInputView(profile: $store.profile)
-            Button {
-                withAnimation(.spring(response: 0.45, dampingFraction: 0.8)) {
-                    viewModel.calcBazi(profile: store.profile)
-                }
-            } label: {
-                Text("排盘")
-                    .font(.system(size: 15, weight: .semibold))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 50)
-                    .background(Color.primary, in: Capsule())
-                    .foregroundStyle(DS.ColorToken.onAccent)
-            }
-            .buttonStyle(PressableStyle())
-
-            if let p = viewModel.pillars {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("盘面 · 本地排盘")
-                        .font(DS.FontToken.sub)
-                        .foregroundStyle(DS.ColorToken.textSecondary)
-                    HStack(spacing: 0) {
-                        ForEach(Array([("年柱", p.year), ("月柱", p.month),
-                                       ("日柱", p.day), ("时柱", p.hour)].enumerated()),
-                                id: \.offset) { _, pair in
-                            VStack(spacing: 4) {
-                                Text(pair.0)
-                                    .font(DS.FontToken.caption)
-                                    .foregroundStyle(DS.ColorToken.textSecondary)
-                                Text(pair.1)
-                                    .font(.system(size: 20, weight: .bold, design: .serif))
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                    }
-                    Text("节气交界按近似日；农历转阳历与精确交节时刻走后端。")
-                        .font(DS.FontToken.caption)
-                        .foregroundStyle(DS.ColorToken.textSecondary)
-                }
-                .dsCard()
-                .accessibilityElement(children: .combine)
-            }
-        }
-    }
 }
 
-/// 生日输入：中国流派默认农历，可切阳历，支持闰月与十二时辰。
-struct BirthInputView: View {
+/// 生日选择器：阳历模式 DatePicker 日期+时间滚轮，自动换算农历（含闰月）
+/// 与时辰显示；农历模式年月日滚轮，闰月开关只在该年真有闰月时出现，
+/// 时辰列表每项带时间段。输出 BirthProfile（useLunar/year/month/day/
+/// isLeapMonth/hourBranch/birthplace），切历法时同一天自动换算不丢。
+/// 初始化签名：BirthdayPickerView(profile: Binding<BirthProfile>)
+struct BirthdayPickerView: View {
     @Binding var profile: BirthProfile
-    private let hourBranches = Calc.branches.map { $0 + "时" }
+    /// 阳历模式的滚轮值（日期+时间）；农历模式切回来时由 profile 换算。
+    @State private var solarDate: Date
+
+    init(profile: Binding<BirthProfile>) {
+        _profile = profile
+        _solarDate = State(initialValue: Self.initialSolarDate(profile.wrappedValue))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Picker("历法", selection: $profile.useLunar) {
+            Picker("历法", selection: modeBinding) {
                 Text("农历").tag(true)
                 Text("阳历").tag(false)
             }
             .pickerStyle(.segmented)
             .accessibilityLabel("选择农历或阳历")
 
-            Stepper("年 \(profile.year)", value: $profile.year, in: 1900...2100)
-                .font(DS.FontToken.body)
-            HStack {
-                Stepper("月 \(profile.month)", value: $profile.month, in: 1...12)
-                    .font(DS.FontToken.body)
-                if profile.useLunar {
-                    Toggle("闰月", isOn: $profile.isLeapMonth)
-                        .font(DS.FontToken.body)
-                        .accessibilityLabel("是否闰月")
+            if profile.useLunar {
+                lunarWheels
+                leapToggle
+                hourRow
+                if let text = lunarModeSummary {
+                    summaryText(text)
                 }
+            } else {
+                DatePicker("出生日期时间", selection: $solarDate,
+                           in: solarRange,
+                           displayedComponents: [.date, .hourAndMinute])
+                    .datePickerStyle(.wheel)
+                    .labelsHidden()
+                    .environment(\.locale, Locale(identifier: "zh_CN"))
+                    .frame(maxWidth: .infinity)
+                    .accessibilityLabel("选择出生日期和时间")
+                summaryText(solarModeSummary)
             }
-            Stepper("日 \(profile.day)", value: $profile.day, in: 1...31)
-                .font(DS.FontToken.body)
-            HStack {
-                Text("时辰").font(DS.FontToken.body)
-                Spacer()
-                Picker("时辰", selection: $profile.hourBranch) {
-                    ForEach(hourBranches, id: \.self) { Text($0).tag($0) }
-                }
-                .pickerStyle(.menu)
-                .tint(DS.ColorToken.textPrimary)
-                .accessibilityLabel("选择出生时辰")
-            }
+
             TextField("出生地（选填）", text: $profile.birthplace)
                 .font(DS.FontToken.body)
                 .padding(.horizontal, 12)
@@ -665,6 +589,418 @@ struct BirthInputView: View {
                 .accessibilityLabel("出生地，选填")
         }
         .dsCard()
+        .onAppear { syncOnAppear() }
+        .onChange(of: solarDate) { _, newValue in
+            // 阳历滚轮动了就回写 profile（含时辰）；农历模式下 solarDate
+            // 只是切历法时的中转值，不回写，免得冲掉农历年月日。
+            guard !profile.useLunar else { return }
+            let cal = Calendar(identifier: .gregorian)
+            let comps = cal.dateComponents([.year, .month, .day, .hour], from: newValue)
+            profile.year = comps.year ?? profile.year
+            profile.month = comps.month ?? profile.month
+            profile.day = comps.day ?? profile.day
+            profile.isLeapMonth = false
+            profile.hourBranch = LunarCalendarMath.branchName(
+                index: LunarCalendarMath.hourBranchIndex(forHour: comps.hour ?? 12))
+        }
+    }
+
+    // MARK: 农历模式
+
+    private var lunarWheels: some View {
+        HStack(spacing: 0) {
+            Picker("年", selection: lunarYearBinding) {
+                ForEach(1900...2100, id: \.self) { year in
+                    Text("\(year)年").tag(year)
+                }
+            }
+            .pickerStyle(.wheel)
+            .frame(maxWidth: .infinity)
+            .accessibilityLabel("农历年")
+            Picker("月", selection: lunarMonthBinding) {
+                ForEach(1...12, id: \.self) { month in
+                    Text(LunarCalendarMath.monthName(month)).tag(month)
+                }
+            }
+            .pickerStyle(.wheel)
+            .frame(maxWidth: .infinity)
+            .accessibilityLabel("农历月")
+            Picker("日", selection: $profile.day) {
+                ForEach(1...daysInCurrentLunarMonth, id: \.self) { day in
+                    Text(LunarCalendarMath.dayName(day)).tag(day)
+                }
+            }
+            .pickerStyle(.wheel)
+            .frame(maxWidth: .infinity)
+            .accessibilityLabel("农历日")
+        }
+        .frame(height: 132)
+        .clipped()
+    }
+
+    /// 闰月开关：该年真有闰月才出现，并标注闰几月；
+    /// 打开即把月份切到闰月，关掉回到同名正月。
+    @ViewBuilder
+    private var leapToggle: some View {
+        if let leapMonth = LunarCalendarMath.leapMonth(inLunarYear: profile.year) {
+            VStack(alignment: .leading, spacing: 2) {
+                Toggle("闰\(LunarCalendarMath.monthName(leapMonth))",
+                       isOn: leapBinding(leapMonth: leapMonth))
+                    .font(DS.FontToken.body)
+                    .accessibilityLabel("是否闰\(LunarCalendarMath.monthName(leapMonth))")
+                Text("这一年有闰\(LunarCalendarMath.monthName(leapMonth))，打开表示生日在闰月。")
+                    .font(DS.FontToken.caption)
+                    .foregroundStyle(DS.ColorToken.textSecondary)
+            }
+        }
+    }
+
+    /// 时辰列表：每项显示时间段，如「辰时 7:00-9:00」。
+    private var hourRow: some View {
+        HStack {
+            Text("时辰").font(DS.FontToken.body)
+            Spacer()
+            Picker("时辰", selection: $profile.hourBranch) {
+                ForEach(0..<12, id: \.self) { index in
+                    Text("\(LunarCalendarMath.branchName(index: index)) \(LunarCalendarMath.branchRangeText(index: index))")
+                        .tag(LunarCalendarMath.branchName(index: index))
+                }
+            }
+            .pickerStyle(.menu)
+            .tint(DS.ColorToken.textPrimary)
+            .accessibilityLabel("选择出生时辰")
+        }
+    }
+
+    private func summaryText(_ text: String) -> some View {
+        Text(text)
+            .font(DS.FontToken.sub)
+            .foregroundStyle(DS.ColorToken.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityLabel(text)
+    }
+
+    /// 阳历模式摘要：换算出的农历（含闰月）+ 时辰，如
+    /// 「农历二〇〇三年闰二月十二 · 辰时 7:00-9:00」。
+    private var solarModeSummary: String {
+        let lunar = LunarCalendarMath.lunarComponents(fromSolar: solarDate)
+        let hour = Calendar(identifier: .gregorian).component(.hour, from: solarDate)
+        let index = LunarCalendarMath.hourBranchIndex(forHour: hour)
+        return "\(LunarCalendarMath.lunarText(year: lunar.year, month: lunar.month, day: lunar.day, isLeapMonth: lunar.isLeapMonth))"
+            + " · \(LunarCalendarMath.branchName(index: index)) \(LunarCalendarMath.branchRangeText(index: index))"
+    }
+
+    /// 农历模式摘要：对应的阳历日期 + 时辰。
+    private var lunarModeSummary: String? {
+        guard let date = LunarCalendarMath.solarDate(
+            lunarYear: profile.year, month: profile.month, day: profile.day,
+            isLeapMonth: profile.isLeapMonth) else { return nil }
+        let comps = Calendar(identifier: .gregorian)
+            .dateComponents([.year, .month, .day], from: date)
+        guard let year = comps.year, let month = comps.month, let day = comps.day
+        else { return nil }
+        let index = LunarCalendarMath.branchIndex(forName: profile.hourBranch)
+        return "阳历\(year)年\(month)月\(day)日"
+            + " · \(LunarCalendarMath.branchName(index: index)) \(LunarCalendarMath.branchRangeText(index: index))"
+    }
+
+    private var daysInCurrentLunarMonth: Int {
+        max(LunarCalendarMath.daysInLunarMonth(year: profile.year,
+                                              month: profile.month,
+                                              isLeapMonth: profile.isLeapMonth), 1)
+    }
+
+    private var solarRange: ClosedRange<Date> {
+        let cal = Calendar(identifier: .gregorian)
+        let min = cal.date(from: DateComponents(year: 1900, month: 1, day: 1)) ?? Date()
+        return min...Date()
+    }
+
+    // MARK: 绑定与换算
+
+    /// 切历法：同一天换算过去，不重置成默认生日。
+    private var modeBinding: Binding<Bool> {
+        Binding(get: { profile.useLunar },
+                set: { useLunar in
+                    guard useLunar != profile.useLunar else { return }
+                    if useLunar {
+                        let lunar = LunarCalendarMath.lunarComponents(fromSolar: solarDate)
+                        profile.useLunar = true
+                        profile.year = lunar.year
+                        profile.month = lunar.month
+                        profile.day = lunar.day
+                        profile.isLeapMonth = lunar.isLeapMonth
+                        // hourBranch 已由阳历时间算好，不动。
+                    } else {
+                        let index = LunarCalendarMath.branchIndex(forName: profile.hourBranch)
+                        if let date = LunarCalendarMath.solarDate(
+                            lunarYear: profile.year, month: profile.month,
+                            day: profile.day, isLeapMonth: profile.isLeapMonth,
+                            hour: LunarCalendarMath.branchMidHour(index: index)) {
+                            solarDate = date
+                        }
+                        let comps = Calendar(identifier: .gregorian)
+                            .dateComponents([.year, .month, .day], from: solarDate)
+                        profile.useLunar = false
+                        profile.year = comps.year ?? profile.year
+                        profile.month = comps.month ?? profile.month
+                        profile.day = comps.day ?? profile.day
+                        profile.isLeapMonth = false
+                    }
+                })
+    }
+
+    private var lunarYearBinding: Binding<Int> {
+        Binding(get: { profile.year },
+                set: { profile.year = $0; normalizeLunar() })
+    }
+
+    private var lunarMonthBinding: Binding<Int> {
+        Binding(get: { profile.month },
+                set: { profile.month = $0; normalizeLunar() })
+    }
+
+    private func leapBinding(leapMonth: Int) -> Binding<Bool> {
+        Binding(get: { profile.isLeapMonth && profile.month == leapMonth },
+                set: { isOn in
+                    if isOn {
+                        profile.month = leapMonth
+                        profile.isLeapMonth = true
+                    } else {
+                        profile.isLeapMonth = false
+                    }
+                    clampLunarDay()
+                })
+    }
+
+    /// 年/月变了以后：闰月标记只在真闰月上成立，日不超当月天数。
+    private func normalizeLunar() {
+        guard profile.useLunar else { return }
+        if profile.isLeapMonth,
+           LunarCalendarMath.leapMonth(inLunarYear: profile.year) != profile.month {
+            profile.isLeapMonth = false
+        }
+        clampLunarDay()
+    }
+
+    private func clampLunarDay() {
+        let maxDay = daysInCurrentLunarMonth
+        if profile.day > maxDay { profile.day = maxDay }
+        if profile.day < 1 { profile.day = 1 }
+    }
+
+    private func syncOnAppear() {
+        // 旧数据时辰名规范化（如只存了地支字）；已规范就不写，
+        // 免得每次出现都触发档案保存/同步。
+        let normalizedBranch = LunarCalendarMath.branchName(
+            index: LunarCalendarMath.branchIndex(forName: profile.hourBranch))
+        if profile.hourBranch != normalizedBranch {
+            profile.hourBranch = normalizedBranch
+        }
+        normalizeLunar()
+        // 外部 profile 变了（如档案页改完回来）且与滚轮不一致时才重置滚轮，
+        // 不冲掉用户刚选的分钟。
+        let expected = Self.initialSolarDate(profile)
+        let cal = Calendar(identifier: .gregorian)
+        if !cal.isDate(solarDate, inSameDayAs: expected) {
+            solarDate = expected
+        }
+        if solarDate > Date() { solarDate = Date() }
+    }
+
+    private static func initialSolarDate(_ profile: BirthProfile) -> Date {
+        let index = LunarCalendarMath.branchIndex(forName: profile.hourBranch)
+        let hour = LunarCalendarMath.branchMidHour(index: index)
+        if profile.useLunar,
+           let date = LunarCalendarMath.solarDate(
+               lunarYear: profile.year, month: profile.month, day: profile.day,
+               isLeapMonth: profile.isLeapMonth, hour: hour) {
+            return date
+        }
+        let cal = Calendar(identifier: .gregorian)
+        return cal.date(from: DateComponents(year: profile.year, month: profile.month,
+                                             day: profile.day, hour: hour)) ?? Date()
+    }
+}
+
+/// 兼容旧引用（Profile 生日档案等）：新代码用 BirthdayPickerView。
+typealias BirthInputView = BirthdayPickerView
+
+/// 农历换算：Foundation Chinese calendar 为准。
+/// 中国历的 era/year 是 60 年一循环，农历年号用已知日期校准
+/// （2000-02-05 = 农历 2000 年正月初一），不写死纪元常数；
+/// 闰月与每月天数靠从正月初一逐日扫描回读，不依赖 ICU 构造闰月日期。
+/// 只在主线程（View）调用，缓存不加锁。
+enum LunarCalendarMath {
+    private static var scannedYears: Set<Int> = []
+    private static var leapMonthByYear: [Int: Int] = [:]   // -1 = 该年无闰月
+    private static var daysByMonth: [String: Int] = [:]    // "年-月-闰0/1" -> 天数
+
+    private static var chinese: Calendar {
+        var cal = Calendar(identifier: .chinese)
+        cal.timeZone = .current
+        return cal
+    }
+
+    private static var gregorian: Calendar {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .current
+        return cal
+    }
+
+    /// (era-1)*60+year 与农历年号的差，用已知正月初一校准。
+    private static let cycleOffset: Int = {
+        let cal = gregorian
+        let reference = cal.date(from: DateComponents(year: 2000, month: 2, day: 5, hour: 12))
+            ?? Date()
+        let comps = chinese.dateComponents([.era, .year], from: reference)
+        return ((comps.era ?? 1) - 1) * 60 + (comps.year ?? 1) - 2000
+    }()
+
+    /// 阳历日期 -> 农历年月日（含是否闰月）。
+    static func lunarComponents(fromSolar date: Date)
+        -> (year: Int, month: Int, day: Int, isLeapMonth: Bool) {
+        let comps = chinese.dateComponents([.era, .year, .month, .day, .isLeapMonth],
+                                           from: date)
+        let year = ((comps.era ?? 1) - 1) * 60 + (comps.year ?? 1) - cycleOffset
+        return (year, comps.month ?? 1, comps.day ?? 1, comps.isLeapMonth ?? false)
+    }
+
+    /// 农历年月日 -> 阳历日期；闰月标记与该年真闰月对不上时按正月算，
+    /// 日超当月天数返回 nil（选择器已钳制，正常不会走到）。
+    static func solarDate(lunarYear: Int, month: Int, day: Int, isLeapMonth: Bool,
+                          hour: Int = 12, minute: Int = 0) -> Date? {
+        let leapMonth = leapMonth(inLunarYear: lunarYear)
+        let effectiveLeap = isLeapMonth && leapMonth == month
+        guard day >= 1,
+              day <= daysInLunarMonth(year: lunarYear, month: month,
+                                      isLeapMonth: effectiveLeap),
+              let newYear = chineseNewYear(lunarYear) else { return nil }
+        var offset = day - 1
+        if month > 1 {
+            for m in 1..<month {
+                offset += daysInLunarMonth(year: lunarYear, month: m, isLeapMonth: false)
+                if leapMonth == m {
+                    offset += daysInLunarMonth(year: lunarYear, month: m, isLeapMonth: true)
+                }
+            }
+        }
+        if effectiveLeap {
+            offset += daysInLunarMonth(year: lunarYear, month: month, isLeapMonth: false)
+        }
+        guard let noon = gregorian.date(byAdding: .day, value: offset, to: newYear)
+        else { return nil }
+        let back = lunarComponents(fromSolar: noon)
+        guard back.year == lunarYear, back.month == month, back.day == day,
+              back.isLeapMonth == effectiveLeap else { return nil }
+        if hour == 12 && minute == 0 { return noon }
+        return gregorian.date(bySettingHour: hour, minute: minute, second: 0, of: noon)
+    }
+
+    /// 该农历年闰几月；无闰月返回 nil。
+    static func leapMonth(inLunarYear year: Int) -> Int? {
+        scanYear(year)
+        let value = leapMonthByYear[year] ?? -1
+        return value > 0 ? value : nil
+    }
+
+    /// 农历某月天数（29 或 30）；不存在的闰月返回 0。
+    static func daysInLunarMonth(year: Int, month: Int, isLeapMonth: Bool) -> Int {
+        scanYear(year)
+        return daysByMonth["\(year)-\(month)-\(isLeapMonth ? 1 : 0)"] ?? 0
+    }
+
+    private static func chineseNewYear(_ lunarYear: Int) -> Date? {
+        let total = lunarYear + cycleOffset
+        let era = (total - 1) / 60 + 1
+        var comps = DateComponents()
+        comps.calendar = chinese
+        comps.timeZone = .current
+        comps.era = era
+        comps.year = total - (era - 1) * 60
+        comps.month = 1
+        comps.day = 1
+        comps.isLeapMonth = false
+        comps.hour = 12
+        guard let date = chinese.date(from: comps) else { return nil }
+        let back = lunarComponents(fromSolar: date)
+        guard back.year == lunarYear, back.month == 1, back.day == 1,
+              !back.isLeapMonth else { return nil }
+        return date
+    }
+
+    /// 从正月初一逐日扫完整年，记录闰月与每月天数（结果缓存）。
+    private static func scanYear(_ lunarYear: Int) {
+        guard !scannedYears.contains(lunarYear) else { return }
+        scannedYears.insert(lunarYear)
+        leapMonthByYear[lunarYear] = -1
+        guard var cursor = chineseNewYear(lunarYear) else { return }
+        for _ in 0..<400 {
+            let comps = lunarComponents(fromSolar: cursor)
+            if comps.year != lunarYear { break }
+            if comps.isLeapMonth { leapMonthByYear[lunarYear] = comps.month }
+            daysByMonth["\(lunarYear)-\(comps.month)-\(comps.isLeapMonth ? 1 : 0)",
+                        default: 0] += 1
+            guard let next = gregorian.date(byAdding: .day, value: 1, to: cursor)
+            else { break }
+            cursor = next
+        }
+    }
+
+    // MARK: 文案
+
+    static func monthName(_ month: Int) -> String {
+        let names = ["正月", "二月", "三月", "四月", "五月", "六月",
+                     "七月", "八月", "九月", "十月", "冬月", "腊月"]
+        return names[min(max(month, 1), 12) - 1]
+    }
+
+    static func dayName(_ day: Int) -> String {
+        let digits = ["一", "二", "三", "四", "五", "六", "七", "八", "九"]
+        switch day {
+        case 1...10: return "初" + (day == 10 ? "十" : digits[day - 1])
+        case 11...19: return "十" + digits[day - 11]
+        case 20: return "二十"
+        case 21...29: return "廿" + digits[day - 21]
+        case 30: return "三十"
+        default: return "\(day)日"
+        }
+    }
+
+    /// 如「农历二〇〇三年闰二月十二」。
+    static func lunarText(year: Int, month: Int, day: Int, isLeapMonth: Bool) -> String {
+        let digits: [Character: String] = ["0": "〇", "1": "一", "2": "二", "3": "三",
+                                           "4": "四", "5": "五", "6": "六", "7": "七",
+                                           "8": "八", "9": "九"]
+        let yearText = String(year).map { digits[$0] ?? String($0) }.joined()
+        return "农历\(yearText)年\(isLeapMonth ? "闰" : "")\(monthName(month))\(dayName(day))"
+    }
+
+    // MARK: 时辰
+
+    /// 小时 -> 时辰序号（0=子时 … 11=亥时）；23 点起算子时。
+    static func hourBranchIndex(forHour hour: Int) -> Int {
+        ((hour + 1) / 2) % 12
+    }
+
+    static func branchName(index: Int) -> String {
+        Calc.branches[min(max(index, 0), 11)] + "时"
+    }
+
+    /// 时辰时间段，如辰时「7:00-9:00」、子时「23:00-1:00」。
+    static func branchRangeText(index: Int) -> String {
+        let start = (23 + min(max(index, 0), 11) * 2) % 24
+        return "\(start):00-\((start + 2) % 24):00"
+    }
+
+    /// 时辰中间的整点（农历切阳历时给滚轮一个落点），如辰时 8 点。
+    static func branchMidHour(index: Int) -> Int {
+        (23 + min(max(index, 0), 11) * 2 + 1) % 24
+    }
+
+    /// 时辰名（「辰时」或旧数据「辰」）-> 序号；认不出按未时。
+    static func branchIndex(forName name: String) -> Int {
+        Calc.branches.firstIndex { name.hasPrefix($0) } ?? 7
     }
 }
 
@@ -673,7 +1009,19 @@ struct BirthInputView: View {
 struct CompatibilityView: View {
     @EnvironmentObject private var store: BubuStore
     @State private var otherName = ""
+    /// 自己的生日草稿：未登录只存本页，登录后编辑同步生日档案；
+    /// 不默用默认档案算合盘，用户看得见自己填的是什么。
+    @State private var own = BirthProfile()
+    @State private var didInitOwn = false
     @State private var other = BirthProfile()
+
+    private var ownBinding: Binding<BirthProfile> {
+        Binding(get: { own },
+                set: { newValue in
+                    own = newValue
+                    if store.isLoggedIn { store.profile = newValue }
+                })
+    }
     @State private var loading = false
     @State private var chart: String?
     @State private var interpretation: String?
@@ -689,9 +1037,12 @@ struct CompatibilityView: View {
                         .font(DS.FontToken.body).padding(.horizontal, 14).frame(height: 48)
                         .background(Color.primary.opacity(0.04),
                                     in: RoundedRectangle(cornerRadius: DS.Radius.small, style: .continuous))
-                    Text("对方生日（农历）").font(DS.FontToken.sub)
+                    Text("你的生日").font(DS.FontToken.sub)
                         .foregroundStyle(DS.ColorToken.textSecondary)
-                    BirthInputView(profile: $other)
+                    BirthdayPickerView(profile: ownBinding)
+                    Text("对方生日").font(DS.FontToken.sub)
+                        .foregroundStyle(DS.ColorToken.textSecondary)
+                    BirthdayPickerView(profile: $other)
                     Button { submit() } label: {
                         HStack(spacing: 8) {
                             if loading { ProgressView().tint(DS.ColorToken.onAccent) }
@@ -723,6 +1074,15 @@ struct CompatibilityView: View {
         }.background(DS.ColorToken.background)
         .navigationTitle("合盘").navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showLogin) { LoginView().environmentObject(store) }
+        .onAppear {
+            if !didInitOwn {
+                own = store.profile
+                didInitOwn = true
+            }
+        }
+        .onChange(of: store.isLoggedIn) { _, loggedIn in
+            if loggedIn { store.profile = own }
+        }
     }
 
     private func submit() {
@@ -740,7 +1100,7 @@ struct CompatibilityView: View {
         }
         let input: [String: Any] = [
             "question": otherName.isEmpty ? "合盘" : "与\(otherName)合盘",
-            "birth": birthDict(store.profile),
+            "birth": birthDict(own),
             "partner": birthDict(other),
             "relation": "恋人",
         ]
@@ -827,6 +1187,10 @@ struct ArenaView: View {
         .sheet(isPresented: $showLogin) {
             LoginView()
                 .environmentObject(store)
+        }
+        .onChange(of: store.isLoggedIn) { _, loggedIn in
+            // 登录后重拉，拿到自己的站队（myChoice）。
+            if loggedIn { Task { await load() } }
         }
     }
 
@@ -1067,10 +1431,13 @@ struct DatePickView: View {
 }
 
 /// 攒好运：摸锦鲤，好运+1，气泡上浮。
+/// 未登录不显示好运数字、不本地累加，点锦鲤/登录引导弹登录。
 struct LuckView: View {
     @EnvironmentObject private var store: BubuStore
     @State private var bubbles: [Bubble] = []
     @State private var fishScale: CGFloat = 1
+    @State private var showLogin = false
+    @State private var message: String?
 
     struct Bubble: Identifiable {
         let id = UUID()
@@ -1100,29 +1467,75 @@ struct LuckView: View {
                 }
                 .buttonStyle(PressableStyle())
                 .accessibilityLabel("摸锦鲤，攒好运")
-                .accessibilityHint("每点一次好运加一")
+                .accessibilityHint(store.isLoggedIn ? "每点一次好运加一" : "登录后才能攒好运")
             }
-            Text("好运值 \(store.luck)")
-                .font(.system(size: 20, weight: .bold))
-                .contentTransition(.numericText())
-                .accessibilityLabel("当前好运值 \(store.luck)")
-            Text("摸一下，好运多一点。")
-                .font(DS.FontToken.sub)
-                .foregroundStyle(DS.ColorToken.textSecondary)
+            if store.isLoggedIn {
+                Text("好运值 \(store.luck)")
+                    .font(.system(size: 20, weight: .bold))
+                    .contentTransition(.numericText())
+                    .accessibilityLabel("当前好运值 \(store.luck)")
+                Text("摸一下，好运多一点。")
+                    .font(DS.FontToken.sub)
+                    .foregroundStyle(DS.ColorToken.textSecondary)
+            } else {
+                Button {
+                    showLogin = true
+                } label: {
+                    Text("登录后攒好运")
+                        .font(.system(size: 15, weight: .semibold))
+                        .padding(.horizontal, 24)
+                        .frame(height: 46)
+                        .background(Color.primary, in: Capsule())
+                        .foregroundStyle(DS.ColorToken.onAccent)
+                }
+                .buttonStyle(PressableStyle())
+                .accessibilityLabel("登录后攒好运")
+                Text("好运跟着账号走，换手机也不丢。")
+                    .font(DS.FontToken.sub)
+                    .foregroundStyle(DS.ColorToken.textSecondary)
+            }
+            if let message {
+                Text(message)
+                    .font(DS.FontToken.sub)
+                    .foregroundStyle(DS.ColorToken.textSecondary)
+                    .accessibilityLabel("提示：\(message)")
+            }
             Spacer()
         }
         .frame(maxWidth: .infinity)
         .background(DS.ColorToken.background)
         .navigationTitle("攒好运")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showLogin) {
+            LoginView().environmentObject(store)
+        }
     }
 
     private func tapLuck() {
+        guard store.isLoggedIn else {
+            showLogin = true
+            return
+        }
+        message = nil
         withAnimation(.spring(response: 0.35, dampingFraction: 0.55)) {
             store.luck += 1
             fishScale = 0.92
         }
-        store.syncLuckTap()
+        // 服务端值为准；失败回滚本地乐观 +1，不留假好运。
+        Task { @MainActor in
+            do {
+                let value = try await APIClient.shared.tapLuck()
+                if value != store.luck { store.luck = value }
+            } catch {
+                store.luck = max(store.luck - 1, 0)
+                message = (error as? LocalizedError)?.errorDescription
+                    ?? "好运没攒上，网络好了再摸。"
+                if (error as? APIClient.APIError) == .unauthorized {
+                    store.refreshLoginState()
+                    showLogin = true
+                }
+            }
+        }
         withAnimation(.spring(response: 0.4, dampingFraction: 0.5).delay(0.08)) {
             fishScale = 1
         }
