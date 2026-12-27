@@ -20,10 +20,38 @@ struct APIClient {
         let text: String
         let source: String
         let likeCount: Int
+        /// 该句所在书/章节（后端 /daily 返回；老数据可能没有，nil 时不显示「阅读整篇」）。
+        let bookId: String?
+        let chapterId: String?
+        let bookTitle: String?
+        let chapterTitle: String?
 
         enum CodingKeys: String, CodingKey {
             case id, date, text, source
             case likeCount = "like_count"
+            case bookId, chapterId, bookTitle, chapterTitle
+            case bookIdSnake = "book_id"
+            case chapterIdSnake = "chapter_id"
+            case bookTitleSnake = "book_title"
+            case chapterTitleSnake = "chapter_title"
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id)
+            date = try c.decode(String.self, forKey: .date)
+            text = try c.decode(String.self, forKey: .text)
+            source = try c.decode(String.self, forKey: .source)
+            likeCount = try c.decode(Int.self, forKey: .likeCount)
+            // 书/章字段兼容 camelCase 与 snake_case 两种后端写法。
+            bookId = try c.decodeIfPresent(String.self, forKey: .bookId)
+                ?? c.decodeIfPresent(String.self, forKey: .bookIdSnake)
+            chapterId = try c.decodeIfPresent(String.self, forKey: .chapterId)
+                ?? c.decodeIfPresent(String.self, forKey: .chapterIdSnake)
+            bookTitle = try c.decodeIfPresent(String.self, forKey: .bookTitle)
+                ?? c.decodeIfPresent(String.self, forKey: .bookTitleSnake)
+            chapterTitle = try c.decodeIfPresent(String.self, forKey: .chapterTitle)
+                ?? c.decodeIfPresent(String.self, forKey: .chapterTitleSnake)
         }
     }
 
@@ -351,6 +379,280 @@ struct APIClient {
     func me() async throws -> MeResponse { try await request("me", auth: true) }
     func readings() async throws -> [ReadingRecord] {
         let r: ReadingsResponse = try await request("readings", auth: true); return r.readings
+    }
+
+    // MARK: 阅读页：高亮 / 笔记 / 书签（build 6）
+    //
+    // 契约：POST/GET/DELETE /highlights {bookId,chapterId,quote,color}、
+    //       POST/GET/DELETE /notes {bookId,chapterId,body}、
+    //       POST/GET/DELETE /bookmarks {bookId,chapterId}，均需登录。
+    // 后端与前端并行开发，解码做容错：字段 camelCase / snake_case 都认，
+    // id 数字或字符串都认，POST 返回新建对象或 {ok:true} 都认。
+    // DELETE 与 /favorites 同风格：同路径 + body 标识要删的那条（带 id 时一并带上）。
+
+    /// 容错字符串：String 原样、Int 转字符串、缺失给空串。
+    private static func flexibleString<K: CodingKey>(
+        _ container: KeyedDecodingContainer<K>, _ keys: [K]
+    ) -> String {
+        for key in keys {
+            if let value = try? container.decodeIfPresent(String.self, forKey: key),
+               let value, !value.isEmpty {
+                return value
+            }
+            if let value = try? container.decodeIfPresent(Int.self, forKey: key),
+               let value {
+                return String(value)
+            }
+        }
+        return ""
+    }
+
+    struct Highlight: Decodable, Identifiable, Hashable {
+        let id: String
+        let bookId: String
+        let chapterId: String
+        let quote: String
+        let color: String
+
+        enum CodingKeys: String, CodingKey {
+            case id, quote, color
+            case bookId, chapterId
+            case bookIdSnake = "book_id"
+            case chapterIdSnake = "chapter_id"
+        }
+
+        init(id: String, bookId: String, chapterId: String, quote: String, color: String) {
+            self.id = id
+            self.bookId = bookId
+            self.chapterId = chapterId
+            self.quote = quote
+            self.color = color
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = APIClient.flexibleString(c, [.id])
+            bookId = APIClient.flexibleString(c, [.bookId, .bookIdSnake])
+            chapterId = APIClient.flexibleString(c, [.chapterId, .chapterIdSnake])
+            quote = (try? c.decodeIfPresent(String.self, forKey: .quote)) ?? nil ?? ""
+            let decodedColor = (try? c.decodeIfPresent(String.self, forKey: .color)) ?? nil
+            color = (decodedColor?.isEmpty == false) ? decodedColor! : "yellow"
+        }
+    }
+    struct HighlightsResponse: Decodable { let highlights: [Highlight] }
+    /// POST /highlights 返回：{highlight:{…}} / 裸对象 / {ok:true} 三种都接。
+    struct HighlightResponse: Decodable {
+        let highlight: Highlight?
+        enum CodingKeys: String, CodingKey { case highlight }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            if let nested = try? c.decodeIfPresent(Highlight.self, forKey: .highlight),
+               let nested, !nested.quote.isEmpty {
+                highlight = nested
+            } else if let flat = try? Highlight(from: decoder), !flat.quote.isEmpty {
+                highlight = flat
+            } else {
+                highlight = nil
+            }
+        }
+    }
+
+    struct ReadingNote: Decodable, Identifiable, Hashable {
+        let id: String
+        let bookId: String
+        let chapterId: String
+        let body: String
+
+        enum CodingKeys: String, CodingKey {
+            case id, body
+            case bookId, chapterId
+            case bookIdSnake = "book_id"
+            case chapterIdSnake = "chapter_id"
+        }
+
+        init(id: String, bookId: String, chapterId: String, body: String) {
+            self.id = id
+            self.bookId = bookId
+            self.chapterId = chapterId
+            self.body = body
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = APIClient.flexibleString(c, [.id])
+            bookId = APIClient.flexibleString(c, [.bookId, .bookIdSnake])
+            chapterId = APIClient.flexibleString(c, [.chapterId, .chapterIdSnake])
+            body = (try? c.decodeIfPresent(String.self, forKey: .body)) ?? nil ?? ""
+        }
+    }
+    struct NotesResponse: Decodable { let notes: [ReadingNote] }
+    struct NoteResponse: Decodable {
+        let note: ReadingNote?
+        enum CodingKeys: String, CodingKey { case note }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            if let nested = try? c.decodeIfPresent(ReadingNote.self, forKey: .note),
+               let nested, !nested.body.isEmpty {
+                note = nested
+            } else if let flat = try? ReadingNote(from: decoder), !flat.body.isEmpty {
+                note = flat
+            } else {
+                note = nil
+            }
+        }
+    }
+
+    struct Bookmark: Decodable, Identifiable, Hashable {
+        let id: String
+        let bookId: String
+        let chapterId: String
+
+        enum CodingKeys: String, CodingKey {
+            case id
+            case bookId, chapterId
+            case bookIdSnake = "book_id"
+            case chapterIdSnake = "chapter_id"
+        }
+
+        init(id: String, bookId: String, chapterId: String) {
+            self.id = id
+            self.bookId = bookId
+            self.chapterId = chapterId
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = APIClient.flexibleString(c, [.id])
+            bookId = APIClient.flexibleString(c, [.bookId, .bookIdSnake])
+            chapterId = APIClient.flexibleString(c, [.chapterId, .chapterIdSnake])
+        }
+    }
+    struct BookmarksResponse: Decodable { let bookmarks: [Bookmark] }
+    struct BookmarkResponse: Decodable {
+        let bookmark: Bookmark?
+        enum CodingKeys: String, CodingKey { case bookmark }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            if let nested = try? c.decodeIfPresent(Bookmark.self, forKey: .bookmark),
+               let nested, !nested.chapterId.isEmpty {
+                bookmark = nested
+            } else if let flat = try? Bookmark(from: decoder), !flat.chapterId.isEmpty {
+                bookmark = flat
+            } else {
+                bookmark = nil
+            }
+        }
+    }
+
+    /// query 值转义（id 一般是简单字符串，仍做防御）。
+    private func queryValue(_ value: String) -> String {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&=+")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+    }
+
+    /// 本章高亮。带 bookId/chapterId 查询参数；后端若忽略参数返回全部，
+    /// 调用方再按 bookId/chapterId 过滤一遍，两边都稳。
+    func highlights(bookId: String, chapterId: String) async throws -> [Highlight] {
+        let path = "highlights?bookId=\(queryValue(bookId))&chapterId=\(queryValue(chapterId))"
+        let r: HighlightsResponse = try await request(path, auth: true)
+        return r.highlights
+    }
+
+    /// 新建高亮。后端只回 {ok:true} 时返回 nil，调用方用本地对象先行展示。
+    func addHighlight(bookId: String, chapterId: String,
+                      quote: String, color: String) async throws -> Highlight? {
+        let r: HighlightResponse = try await request(
+            "highlights", method: "POST",
+            body: ["bookId": bookId, "chapterId": chapterId,
+                   "quote": quote, "color": color],
+            auth: true)
+        return r.highlight
+    }
+
+    func deleteHighlight(_ highlight: Highlight) async throws {
+        var body: [String: Any] = ["bookId": highlight.bookId,
+                                   "chapterId": highlight.chapterId,
+                                   "quote": highlight.quote]
+        if !highlight.id.isEmpty { body["id"] = highlight.id }
+        let _: OkResponse = try await request("highlights", method: "DELETE",
+                                              body: body, auth: true)
+    }
+
+    func notes(bookId: String, chapterId: String) async throws -> [ReadingNote] {
+        let path = "notes?bookId=\(queryValue(bookId))&chapterId=\(queryValue(chapterId))"
+        let r: NotesResponse = try await request(path, auth: true)
+        return r.notes
+    }
+
+    func addNote(bookId: String, chapterId: String, body: String) async throws -> ReadingNote? {
+        let r: NoteResponse = try await request(
+            "notes", method: "POST",
+            body: ["bookId": bookId, "chapterId": chapterId, "body": body],
+            auth: true)
+        return r.note
+    }
+
+    func deleteNote(_ note: ReadingNote) async throws {
+        var body: [String: Any] = ["bookId": note.bookId,
+                                   "chapterId": note.chapterId,
+                                   "body": note.body]
+        if !note.id.isEmpty { body["id"] = note.id }
+        let _: OkResponse = try await request("notes", method: "DELETE",
+                                              body: body, auth: true)
+    }
+
+    /// 本书全部书签（目录里标书签要用整本书的，不只本章）。
+    func bookmarks(bookId: String) async throws -> [Bookmark] {
+        let r: BookmarksResponse = try await request(
+            "bookmarks?bookId=\(queryValue(bookId))", auth: true)
+        return r.bookmarks
+    }
+
+    func addBookmark(bookId: String, chapterId: String) async throws -> Bookmark? {
+        let r: BookmarkResponse = try await request(
+            "bookmarks", method: "POST",
+            body: ["bookId": bookId, "chapterId": chapterId], auth: true)
+        return r.bookmark
+    }
+
+    func deleteBookmark(bookId: String, chapterId: String, id: String = "") async throws {
+        var body: [String: Any] = ["bookId": bookId, "chapterId": chapterId]
+        if !id.isEmpty { body["id"] = id }
+        let _: OkResponse = try await request("bookmarks", method: "DELETE",
+                                              body: body, auth: true)
+    }
+
+    /// 上报 APNs deviceToken（登录后调用，见 NotificationManager）。
+    func registerPush(token: String) async throws {
+        let _: OkResponse = try await request("push/register", method: "POST",
+                                              body: ["token": token, "platform": "ios"],
+                                              auth: true)
+    }
+
+
+    // MARK: 解梦 / 择日（build 6）
+
+    struct DreamResponse: Decodable { let interpretation: String }
+    func dream(_ text: String) async throws -> String {
+        let r: DreamResponse = try await request("dream", method: "POST",
+                                                 body: ["dream": text], auth: true)
+        return r.interpretation
+    }
+
+    struct DatePickDay: Decodable {
+        let date: String
+        let lunar: String?
+        let jianchu: String?
+        let score: Int?
+        let reason: String?
+        let ganzhi: String?
+    }
+    struct DatePickResponse: Decodable { let days: [DatePickDay] }
+    func datePick(purpose: String) async throws -> [DatePickDay] {
+        let q = purpose.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? purpose
+        let r: DatePickResponse = try await request("datepick?purpose=\(q)")
+        return r.days
     }
 
     func logout() { Keychain.token = nil }

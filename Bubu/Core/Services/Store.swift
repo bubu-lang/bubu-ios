@@ -55,14 +55,21 @@ final class BubuStore: ObservableObject {
         lastRead = ["bookId": bookId, "bookTitle": bookTitle,
                     "chapterId": chapterId, "chapterTitle": chapterTitle]
     }
-    /// 拉后端统计+收藏+打卡，合并本地。
+    /// 拉后端统计+收藏+打卡，合并本地；登录后也在这里上报推送 token。
+    /// 退出时本地已清空（见 logout），重新登录合并结果即账号数据，不串号。
     func syncRemote() {
         guard isLoggedIn else { return }
+        NotificationManager.shared.reportPushTokenIfNeeded()
         Task { @MainActor in
             if let me = try? await APIClient.shared.me() {
                 remoteStats = me.stats
                 checkinDays.formUnion(me.checkinDates)
                 if me.stats.luck > luck { luck = me.stats.luck }
+                if let remoteNickname = me.user.nickname, !remoteNickname.isEmpty {
+                    nickname = remoteNickname
+                }
+                // 服务端打卡合并后，今天可能已打卡，断签提醒跟着重排。
+                NotificationManager.shared.reschedule()
             }
             if let favs = try? await APIClient.shared.favorites() {
                 favorites.formUnion(favs.filter { $0.kind == "chapter" }.map(\.refId))
@@ -86,6 +93,8 @@ final class BubuStore: ObservableObject {
 
     func checkIn() {
         checkinDays.insert(key(for: Date()))
+        // 今天已打卡：今晚的断签提醒取消，改排明天。
+        NotificationManager.shared.reschedule()
         syncCheckIn()
     }
 
@@ -107,9 +116,28 @@ final class BubuStore: ObservableObject {
 
     func refreshLoginState() { isLoggedIn = APIClient.shared.isLoggedIn }
 
+    /// 退出账号：清 session token + 全部本地用户数据，回到未登录态，
+    /// 界面（@Published）立即刷新。清掉的包括：后端统计、好运、打卡、
+    /// 收藏及展示信息、计划进度、最近阅读、昵称、生日档案。
+    /// 不清设备偏好：通知提醒开关/时间、推送 token 缓存都保留。
+    /// （阅读字号等阅读设置目前不存在；将来加了也应放设备偏好、不随退出清。）
+    /// 账号里的数据（连卜/收藏/好运/占卜记录）重新登录后 syncRemote 拉回；
+    /// 计划进度、最近阅读、生日档案只存本机，清掉无法恢复，退出前 UI 已提示。
     func logout() {
         APIClient.shared.logout()
+        remoteStats = nil
+        luck = 0
+        checkinDays = []
+        favorites = []
+        favoriteMeta = [:]
+        planProgress = [:]
+        lastRead = [:]
+        nickname = "卜友"
+        profile = BirthProfile()
         isLoggedIn = false
+        // 换号登录后推送 token 要重新上报给新账号；打卡清空后断签提醒恢复今晚。
+        NotificationManager.shared.resetPushReport()
+        NotificationManager.shared.reschedule()
     }
 
     /// 连卜天数：从今天（或昨天）往前连续计数。
