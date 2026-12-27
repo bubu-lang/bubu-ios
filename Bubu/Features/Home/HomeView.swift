@@ -103,12 +103,13 @@ struct HomeView: View {
     @StateObject private var viewModel = HomeViewModel()
     @State private var tab = 0            // 0 今日 / 1 朋友
     @State private var breathing = false  // 每日一卜卡图片呼吸缩放
-    @State private var showDailyChapter = false  // 「更多 > 阅读整篇」跳转
     @State private var showLogin = false        // 未登录点赞/铃铛/朋友时引导登录
     @State private var showCopiedToast = false  // 复制成功提示
-    @State private var showNotifications = false
-    @State private var showSearch = false
-    @State private var showStreak = false
+    // 导航统一走 path + 单个 navigationDestination(for:)。
+    // build 10/11 在同一视图上挂 4 个 navigationDestination(isPresented:)
+    // 在 iOS 26 上互相冲突，三个入口点了不跳；path 是官方推荐写法。
+    @State private var path = NavigationPath()
+    enum Route: Hashable { case notifications, search, streak, dailyChapter }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// 问候：未登录（或还没设昵称）只说「下午好」，登录后带真昵称。
@@ -128,7 +129,7 @@ struct HomeView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: DS.Spacing.cardGap) {
                     topTabs.riseIn(0)
@@ -148,18 +149,21 @@ struct HomeView: View {
             }
             .background(DS.ColorToken.background)
             .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(isPresented: $showDailyChapter) {
-                if let bookId = viewModel.dailyBookId,
-                   let chapterId = viewModel.dailyChapterId {
-                    ChapterView(bookId: bookId,
-                                bookTitle: viewModel.dailyBookTitle ?? viewModel.daily.source,
-                                chapterId: chapterId,
-                                chapterTitle: viewModel.dailyChapterTitle ?? "整篇")
+            .navigationDestination(for: Route.self) { route in
+                switch route {
+                case .notifications: NotificationCenterView()
+                case .search: SearchView()
+                case .streak: StreakDetailView()
+                case .dailyChapter:
+                    if let bookId = viewModel.dailyBookId,
+                       let chapterId = viewModel.dailyChapterId {
+                        ChapterView(bookId: bookId,
+                                    bookTitle: viewModel.dailyBookTitle ?? viewModel.daily.source,
+                                    chapterId: chapterId,
+                                    chapterTitle: viewModel.dailyChapterTitle ?? "整篇")
+                    }
                 }
             }
-            .navigationDestination(isPresented: $showNotifications) { NotificationCenterView() }
-            .navigationDestination(isPresented: $showSearch) { SearchView() }
-            .navigationDestination(isPresented: $showStreak) { StreakDetailView() }
             .sheet(isPresented: $showLogin) {
                 LoginView()
                     .environmentObject(store)
@@ -256,7 +260,7 @@ struct HomeView: View {
                     if !store.checkedInToday {
                         withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) { store.checkIn() }
                     }
-                    showStreak = true
+                    path.append(Route.streak)
                 } label: {
                     HStack(spacing: 3) {
                         Image(systemName: "bolt.fill")
@@ -293,12 +297,10 @@ struct HomeView: View {
 
             // 铃铛：登录进通知中心，未登录弹登录。
             if store.isLoggedIn {
-                Button {
-                    showNotifications = true
-                } label: {
+                NavigationLink(value: Route.notifications) {
                     bellIcon
                 }
-                .buttonStyle(PressableStyle())
+                .buttonStyle(.plain)
                 .padding(.leading, 4)
                 .accessibilityLabel("通知中心")
             } else {
@@ -312,16 +314,14 @@ struct HomeView: View {
                 .accessibilityLabel("通知中心，登录后查看")
             }
 
-            Button {
-                showSearch = true
-            } label: {
+            NavigationLink(value: Route.search) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 20))
                     .foregroundStyle(DS.ColorToken.textPrimary)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(PressableStyle())
+            .buttonStyle(.plain)
             .padding(.leading, 4)
             .accessibilityLabel("搜索")
         }
@@ -429,7 +429,7 @@ struct HomeView: View {
             Menu {
                 if viewModel.canReadFullChapter {
                     Button {
-                        showDailyChapter = true
+                        path.append(Route.dailyChapter)
                     } label: {
                         Label("阅读整篇", systemImage: "book")
                     }
@@ -630,7 +630,7 @@ struct HomeView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .dsCard()
         }
-        .buttonStyle(PressableStyle())
+        .buttonStyle(.plain)
         .accessibilityLabel("\(header)，\(title)，\(subtitle)")
     }
 }
@@ -709,7 +709,7 @@ struct NotificationCenterView: View {
                     .padding(.vertical, 4)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(PressableStyle())
+                .buttonStyle(.plain)
                 .dsCard()
                 .riseIn(1)
             }
@@ -952,7 +952,7 @@ struct SearchView: View {
             .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
-        .buttonStyle(PressableStyle())
+        .buttonStyle(.plain)
         .dsCard()
         .accessibilityLabel("发现")
     }
@@ -985,7 +985,7 @@ struct SearchView: View {
                     .padding(.vertical, 10)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(PressableStyle())
+                .buttonStyle(.plain)
                 .accessibilityLabel("书：\(book.title)")
                 if index < books.count - 1 { rowDivider }
             }
@@ -1024,7 +1024,7 @@ struct SearchView: View {
                     .padding(.vertical, 10)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(PressableStyle())
+                .buttonStyle(.plain)
                 .accessibilityLabel("计划：\(plan.title)")
                 if index < plans.count - 1 { rowDivider }
             }
@@ -1070,7 +1070,7 @@ struct SearchView: View {
                     .padding(.vertical, 10)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(PressableStyle())
+                .buttonStyle(.plain)
                 .accessibilityLabel("流派：\(item.school.name)")
                 if index < schools.count - 1 { rowDivider }
             }
@@ -1301,7 +1301,7 @@ struct FriendsView: View {
                                 .background(Color.primary.opacity(0.05), in: Capsule())
                                 .foregroundStyle(DS.ColorToken.textPrimary)
                         }
-                        .buttonStyle(PressableStyle())
+                        .buttonStyle(.plain)
                         .accessibilityLabel("与\(displayName(friend))合盘记录")
                     }
                     friendActionsMenu(friend)
@@ -1424,7 +1424,7 @@ struct FriendsView: View {
             .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
-        .buttonStyle(PressableStyle())
+        .buttonStyle(.plain)
         .dsCard()
         .accessibilityLabel("合盘记录")
     }
@@ -1455,7 +1455,7 @@ struct FriendsView: View {
             .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
-        .buttonStyle(PressableStyle())
+        .buttonStyle(.plain)
         .dsCard()
         .accessibilityLabel("已拉黑")
     }
@@ -1915,7 +1915,7 @@ struct CompatRecordsView: View {
                                     .background(Color.primary, in: Capsule())
                                     .foregroundStyle(DS.ColorToken.onAccent)
                             }
-                            .buttonStyle(PressableStyle())
+                            .buttonStyle(.plain)
                             .accessibilityLabel("去合盘")
                         }
                     }
