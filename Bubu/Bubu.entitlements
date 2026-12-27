@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- 远程推送：文件里写 development 是惯例，Xcode archive 时会按
+	     provisioning profile 改写（TestFlight/App Store 的 distribution
+	     profile => production）。前提：App ID 已开启 Push Notifications
+	     capability，否则 profile 不含此项、手动签名 archive 会失败。 -->
+	<key>aps-environment</key>
+	<string>development</string>
+	<!-- Sign in with Apple：同理需 App ID 开启该 capability。 -->
+	<key>com.apple.developer.applesignin</key>
+	<array>
+		<string>Default</string>
+	</array>
+</dict>
+</plist>
