@@ -395,12 +395,10 @@ struct APIClient {
         _ container: KeyedDecodingContainer<K>, _ keys: [K]
     ) -> String {
         for key in keys {
-            if let value = try? container.decodeIfPresent(String.self, forKey: key),
-               let value, !value.isEmpty {
+            if let value = (try? container.decodeIfPresent(String.self, forKey: key)) ?? nil, !value.isEmpty {
                 return value
             }
-            if let value = try? container.decodeIfPresent(Int.self, forKey: key),
-               let value {
+            if let value = (try? container.decodeIfPresent(Int.self, forKey: key)) ?? nil {
                 return String(value)
             }
         }
@@ -446,8 +444,7 @@ struct APIClient {
         enum CodingKeys: String, CodingKey { case highlight }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            if let nested = try? c.decodeIfPresent(Highlight.self, forKey: .highlight),
-               let nested, !nested.quote.isEmpty {
+            if let nested = (try? c.decodeIfPresent(Highlight.self, forKey: .highlight)) ?? nil, !nested.quote.isEmpty {
                 highlight = nested
             } else if let flat = try? Highlight(from: decoder), !flat.quote.isEmpty {
                 highlight = flat
@@ -491,8 +488,7 @@ struct APIClient {
         enum CodingKeys: String, CodingKey { case note }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            if let nested = try? c.decodeIfPresent(ReadingNote.self, forKey: .note),
-               let nested, !nested.body.isEmpty {
+            if let nested = (try? c.decodeIfPresent(ReadingNote.self, forKey: .note)) ?? nil, !nested.body.isEmpty {
                 note = nested
             } else if let flat = try? ReadingNote(from: decoder), !flat.body.isEmpty {
                 note = flat
@@ -533,8 +529,7 @@ struct APIClient {
         enum CodingKeys: String, CodingKey { case bookmark }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            if let nested = try? c.decodeIfPresent(Bookmark.self, forKey: .bookmark),
-               let nested, !nested.chapterId.isEmpty {
+            if let nested = (try? c.decodeIfPresent(Bookmark.self, forKey: .bookmark)) ?? nil, !nested.chapterId.isEmpty {
                 bookmark = nested
             } else if let flat = try? Bookmark(from: decoder), !flat.chapterId.isEmpty {
                 bookmark = flat
