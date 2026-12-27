@@ -540,7 +540,7 @@ struct DiscoverView: View {
                                 simpleRow(icon: "calendar", title: plan.title,
                                           subtitle: "\(plan.days) 天 · \(plan.subtitle)")
                             }
-                            .buttonStyle(PressableStyle())
+                            .buttonStyle(.plain)
                             if index < matchedPlans.count - 1 {
                                 Divider().overlay(DS.ColorToken.separator)
                                     .padding(.leading, 52)
@@ -561,7 +561,7 @@ struct DiscoverView: View {
                                           title: course.name,
                                           subtitle: "\(course.category) · \(course.minutes) 分钟")
                             }
-                            .buttonStyle(PressableStyle())
+                            .buttonStyle(.plain)
                             if index < matchedCourses.count - 1 {
                                 Divider().overlay(DS.ColorToken.separator)
                                     .padding(.leading, 52)
@@ -583,7 +583,7 @@ struct DiscoverView: View {
                                 } label: {
                                     schoolRow(school)
                                 }
-                                .buttonStyle(PressableStyle())
+                                .buttonStyle(.plain)
                                 if index < schools.count - 1 {
                                     Divider()
                                         .overlay(DS.ColorToken.separator)
@@ -734,29 +734,29 @@ struct MoodDetailView: View {
                 if let course = SeedData.courses.first(where: { $0.id == "breath478" }) {
                     NavigationLink { CourseDetailView(course: course) } label: {
                         moodActionRow("478呼吸", "先把呼吸放慢，5 分钟")
-                    }.buttonStyle(PressableStyle())
+                    }.buttonStyle(.plain)
                 }
             } else if mood.id == "insomnia" {
                 if let plan = PlanData.plans.first(where: { $0.id == "sleep7" }) {
                     NavigationLink { PlanDetailView(plan: plan) } label: {
                         moodActionRow("7天睡个好觉", "睡前放松计划")
-                    }.buttonStyle(PressableStyle())
+                    }.buttonStyle(.plain)
                 }
                 Divider().overlay(DS.ColorToken.separator).padding(.leading, 16)
                 if let book = SeedData.books.first(where: { $0.id == "xinjing" }) {
                     NavigationLink { BookDetailView(book: book) } label: {
                         moodActionRow("读心经", "二百六十字，照见五蕴皆空")
-                    }.buttonStyle(PressableStyle())
+                    }.buttonStyle(.plain)
                 }
             } else if mood.id == "love" {
                 NavigationLink { CompatibilityView() } label: {
                     moodActionRow("朋友合盘", "填对方生日看你俩状态")
-                }.buttonStyle(PressableStyle())
+                }.buttonStyle(.plain)
             } else if mood.id == "money" {
                 if let plan = PlanData.plans.first(where: { $0.id == "zhuanyun7" }) {
                     NavigationLink { PlanDetailView(plan: plan) } label: {
                         moodActionRow("7天转运", "每日一卜 + 一件小事")
-                    }.buttonStyle(PressableStyle())
+                    }.buttonStyle(.plain)
                 }
             }
         }
