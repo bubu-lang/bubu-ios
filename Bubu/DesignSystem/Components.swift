@@ -6,14 +6,16 @@ import SwiftUI
 struct RiseIn: ViewModifier {
     let index: Int
     @State private var shown = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         content
-            .opacity(shown ? 1 : 0)
-            .offset(y: shown ? 0 : 18)
+            .opacity(shown || reduceMotion ? 1 : 0)
+            .offset(y: shown || reduceMotion ? 0 : 18)
             .onAppear {
+                guard !reduceMotion else { shown = true; return }
                 withAnimation(.spring(response: 0.55, dampingFraction: 0.86)
-                    .delay(Double(index) * 0.07)) {
+                    .delay(Double(min(index, 6)) * 0.05)) {
                     shown = true
                 }
             }
@@ -28,7 +30,7 @@ extension View {
 struct PressableStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
             .animation(.spring(response: 0.3, dampingFraction: 0.7),
                        value: configuration.isPressed)
     }
@@ -40,6 +42,7 @@ struct PressableStyle: ButtonStyle {
 struct SectionHeader: View {
     let title: String
     var actionTitle: String? = nil
+    var action: (() -> Void)? = nil
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
@@ -47,10 +50,12 @@ struct SectionHeader: View {
                 .font(DS.FontToken.title)
                 .accessibilityAddTraits(.isHeader)
             Spacer()
-            if let actionTitle {
-                Text(actionTitle)
+            if let actionTitle, let action {
+                Button(actionTitle, action: action)
                     .font(DS.FontToken.sub)
                     .foregroundStyle(DS.ColorToken.textSecondary)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
             }
         }
     }
@@ -70,33 +75,6 @@ struct ProgressBar: View {
         }
         .frame(height: 5)
         .accessibilityLabel("进度 \(Int(fraction * 100))%")
-    }
-}
-
-/// 朋友头像占位叠放（计划同行）。
-struct AvatarStack: View {
-    var names: [String] = ["郎", "小", "阿"]
-    var extra: Int = 0
-
-    var body: some View {
-        HStack(spacing: -8) {
-            ForEach(Array(names.enumerated()), id: \.offset) { _, name in
-                Text(name)
-                    .font(.system(size: 11, weight: .semibold))
-                    .frame(width: 26, height: 26)
-                    .background(Color.primary.opacity(0.08), in: Circle())
-                    .overlay(Circle().stroke(DS.ColorToken.card, lineWidth: 2))
-            }
-            if extra > 0 {
-                Text("+\(extra)")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(DS.ColorToken.textSecondary)
-                    .frame(width: 26, height: 26)
-                    .background(Color.primary.opacity(0.05), in: Circle())
-                    .overlay(Circle().stroke(DS.ColorToken.card, lineWidth: 2))
-            }
-        }
-        .accessibilityLabel("和朋友一起")
     }
 }
 
@@ -134,18 +112,21 @@ struct SearchField: View {
             TextField(prompt, text: $text)
                 .font(DS.FontToken.body)
                 .autocorrectionDisabled()
+                .submitLabel(.search)
             if !text.isEmpty {
                 Button {
                     text = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(DS.ColorToken.textSecondary)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("清空搜索")
             }
         }
         .padding(.horizontal, 14)
-        .frame(height: 42)
+        .frame(minHeight: 44)
         .background(Color.primary.opacity(0.05),
                     in: RoundedRectangle(cornerRadius: DS.Radius.small, style: .continuous))
     }
@@ -199,17 +180,3 @@ struct LoadingView: View {
     }
 }
 
-/// 胶囊标签（旧接口保留）。
-struct Chip: View {
-    let text: String
-    var selected: Bool = false
-    var body: some View {
-        Text(text)
-            .font(.system(size: 13, weight: selected ? .semibold : .regular))
-            .padding(.horizontal, 15)
-            .padding(.vertical, 7)
-            .background(selected ? Color.primary : DS.ColorToken.card, in: Capsule())
-            .foregroundStyle(selected ? DS.ColorToken.onAccent : DS.ColorToken.textPrimary)
-            .overlay(Capsule().stroke(DS.ColorToken.separator, lineWidth: selected ? 0 : 1))
-    }
-}
