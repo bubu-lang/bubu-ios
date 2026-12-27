@@ -243,10 +243,9 @@ struct APIClient {
                                               body: ["dailyId": id], auth: true)
     }
 
-    /// 昵称同步到账号（PATCH /me）。
+    /// 昵称同步到账号（PATCH /me，见 updateProfile）。
     func updateNickname(_ nickname: String) async throws {
-        let _: OkResponse = try await request("me", method: "PATCH",
-                                              body: ["nickname": nickname], auth: true)
+        try await updateProfile(nickname: nickname)
     }
 
     func checkIn() async throws -> Int {
@@ -348,20 +347,92 @@ struct APIClient {
     }
     struct BattlesResponse: Decodable { let battles: [Battle] }
 
+    /// 收藏一条：kind=chapter 是章节收藏；kind=daily 是每日一卜点赞
+    /// （点赞即收藏，build 8），daily 带 text/source 供「我喜欢的」直接展示。
     struct Favorite: Decodable, Identifiable, Hashable {
         let id: String; let kind: String; let refId: String
         let bookId: String?; let bookTitle: String?; let chapterTitle: String?
+        let text: String?; let source: String?
         enum CodingKeys: String, CodingKey {
-            case id, kind, bookId, bookTitle, chapterTitle
+            case id, kind, bookId, bookTitle, chapterTitle, text, source
             case refId = "ref_id"
         }
     }
     struct PlanProgressResponse: Decodable { let progress: [String: [Int]] }
     struct FavoritesResponse: Decodable { let favorites: [Favorite] }
 
-    struct MeStats: Decodable { let favorites: Int; let checkins: Int; let readings: Int; let luck: Int }
-    struct MeUser: Decodable { let id: String; let nickname: String? }
-    struct MeResponse: Decodable { let user: MeUser; let stats: MeStats; let checkinDates: [String] }
+    struct MeStats: Decodable {
+        let favorites: Int; let checkins: Int; let readings: Int; let luck: Int
+        init(favorites: Int, checkins: Int, readings: Int, luck: Int) {
+            self.favorites = favorites
+            self.checkins = checkins
+            self.readings = readings
+            self.luck = luck
+        }
+        enum CodingKeys: String, CodingKey { case favorites, checkins, readings, luck }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            favorites = try c.decodeIfPresent(Int.self, forKey: .favorites) ?? 0
+            checkins = try c.decodeIfPresent(Int.self, forKey: .checkins) ?? 0
+            readings = try c.decodeIfPresent(Int.self, forKey: .readings) ?? 0
+            luck = try c.decodeIfPresent(Int.self, forKey: .luck) ?? 0
+        }
+    }
+
+    /// GET /me 的 user（build 8）：avatarUrl 可能是 https 地址或
+    /// "preset:<id>" 预设头像；profileSet=false 表示还没设置资料，
+    /// 首次登录要弹资料引导。布尔字段容错 Bool / 0-1 两种后端写法。
+    struct MeUser: Decodable {
+        let id: String
+        let nickname: String?
+        let avatarUrl: String?
+        let inviteCode: String?
+        let profileSet: Bool?
+
+        enum CodingKeys: String, CodingKey {
+            case id, nickname, avatarUrl, inviteCode, profileSet
+            case avatarUrlSnake = "avatar_url"
+            case inviteCodeSnake = "invite_code"
+            case profileSetSnake = "profile_set"
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = APIClient.flexibleString(c, [.id])
+            nickname = try c.decodeIfPresent(String.self, forKey: .nickname)
+            avatarUrl = try c.decodeIfPresent(String.self, forKey: .avatarUrl)
+                ?? c.decodeIfPresent(String.self, forKey: .avatarUrlSnake)
+            inviteCode = try c.decodeIfPresent(String.self, forKey: .inviteCode)
+                ?? c.decodeIfPresent(String.self, forKey: .inviteCodeSnake)
+            profileSet = APIClient.flexibleBool(c, [.profileSet, .profileSetSnake])
+        }
+    }
+
+    /// GET /me 全量（build 8）：user + stats + checkinDates + birthProfile。
+    /// 登录后 Store 以此全量覆盖本地，不与旧本地数据合并。
+    struct MeResponse: Decodable {
+        let user: MeUser
+        let stats: MeStats
+        let checkinDates: [String]
+        let birthProfile: BirthProfileDTO?
+
+        enum CodingKeys: String, CodingKey {
+            case user, stats, checkinDates, birthProfile
+            case checkinDatesSnake = "checkin_dates"
+            case birthProfileSnake = "birth_profile"
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            user = try c.decode(MeUser.self, forKey: .user)
+            stats = try c.decodeIfPresent(MeStats.self, forKey: .stats)
+                ?? MeStats(favorites: 0, checkins: 0, readings: 0, luck: 0)
+            checkinDates = try c.decodeIfPresent([String].self, forKey: .checkinDates)
+                ?? c.decodeIfPresent([String].self, forKey: .checkinDatesSnake) ?? []
+            birthProfile = try c.decodeIfPresent(BirthProfileDTO.self, forKey: .birthProfile)
+                ?? c.decodeIfPresent(BirthProfileDTO.self, forKey: .birthProfileSnake)
+        }
+    }
 
     struct ReadingRecord: Decodable, Identifiable, Hashable {
         let id: String; let school: String; let interpretation: String?; let createdAt: Int
@@ -439,6 +510,21 @@ struct APIClient {
     // 后端与前端并行开发，解码做容错：字段 camelCase / snake_case 都认，
     // id 数字或字符串都认，POST 返回新建对象或 {ok:true} 都认。
     // DELETE 与 /favorites 同风格：同路径 + body 标识要删的那条（带 id 时一并带上）。
+
+    /// 容错布尔：Bool 原样、Int 0/1 转布尔、缺失给 nil。
+    private static func flexibleBool<K: CodingKey>(
+        _ container: KeyedDecodingContainer<K>, _ keys: [K]
+    ) -> Bool? {
+        for key in keys {
+            if let value = (try? container.decodeIfPresent(Bool.self, forKey: key)) ?? nil {
+                return value
+            }
+            if let value = (try? container.decodeIfPresent(Int.self, forKey: key)) ?? nil {
+                return value != 0
+            }
+        }
+        return nil
+    }
 
     /// 容错字符串：String 原样、Int 转字符串、缺失给空串。
     private static func flexibleString<K: CodingKey>(
@@ -726,6 +812,402 @@ struct APIClient {
         let q = purpose.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? purpose
         let r: DatePickResponse = try await request("datepick?purpose=\(q)")
         return r.days
+    }
+
+    // MARK: 账号资料 / 通知 / 好友 / 搜索 / 合盘记录（build 8）
+    //
+    // 后端契约（与后端并行实现，按此写）：
+    // - GET /me -> {user:{id,nickname,avatarUrl,inviteCode,profileSet},
+    //               stats, checkinDates, birthProfile}
+    // - PATCH /me {nickname, avatarUrl}
+    // - POST /me/avatar {imageBase64, contentType} -> {avatarUrl}
+    // - GET/PUT /me/birth-profile
+    // - GET /notifications {notifications:[{id,kind,title,body,createdAt,refId,read}]}
+    // - GET /friends {friends:[{userId,nickname,avatarUrl,status,direction}]}
+    // - POST /friends {inviteCode}；POST /friends/:id/accept；DELETE /friends/:id
+    // - GET /compat-records；GET /search?q= {books,plans,schools}
+    // 解码一律容错（camelCase/snake_case、Bool/0-1、id 数字/字符串），
+    // 后端字段细节微调时前端不至于整页解码失败。
+
+    /// 生日档案 DTO（GET/PUT /me/birth-profile，/me 里也带一份）。
+    /// hourBranch 本地是「未时」式字符串；后端若用时辰序号（0-11，
+    /// 与占卜 input 的 hourBranch 一致）也能解。PUT 时两个都带，
+    /// 后端取自己认的那个。
+    struct BirthProfileDTO: Codable {
+        var useLunar: Bool
+        var year: Int
+        var month: Int
+        var day: Int
+        var isLeapMonth: Bool
+        var hourBranch: String
+        var birthplace: String
+
+        init(profile: BirthProfile) {
+            useLunar = profile.useLunar
+            year = profile.year
+            month = profile.month
+            day = profile.day
+            isLeapMonth = profile.isLeapMonth
+            hourBranch = profile.hourBranch
+            birthplace = profile.birthplace
+        }
+
+        func toBirthProfile() -> BirthProfile {
+            BirthProfile(useLunar: useLunar, year: year, month: month, day: day,
+                         isLeapMonth: isLeapMonth, hourBranch: hourBranch,
+                         birthplace: birthplace)
+        }
+
+        /// 时辰序号 0-11（子时=0）；认不出给未时 7，与占卜提交兜底一致。
+        var hourBranchIndex: Int {
+            Calc.branches.firstIndex { hourBranch.hasPrefix($0) } ?? 7
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case useLunar, year, month, day, isLeapMonth, hourBranch, birthplace
+            case useLunarSnake = "use_lunar"
+            case isLeapMonthSnake = "is_leap_month"
+            case hourBranchSnake = "hour_branch"
+            case hourBranchIndex
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            useLunar = APIClient.flexibleBool(c, [.useLunar, .useLunarSnake]) ?? true
+            year = try c.decodeIfPresent(Int.self, forKey: .year) ?? 1998
+            month = try c.decodeIfPresent(Int.self, forKey: .month) ?? 1
+            day = try c.decodeIfPresent(Int.self, forKey: .day) ?? 1
+            isLeapMonth = APIClient.flexibleBool(c, [.isLeapMonth, .isLeapMonthSnake]) ?? false
+            if let text = try c.decodeIfPresent(String.self, forKey: .hourBranch)
+                ?? c.decodeIfPresent(String.self, forKey: .hourBranchSnake),
+               !text.isEmpty {
+                // 后端可能存「未」单字，补成「未时」与本地 BirthInputView 选项一致。
+                hourBranch = text.hasSuffix("时") ? text : text + "时"
+            } else if let index = try c.decodeIfPresent(Int.self, forKey: .hourBranch)
+                ?? c.decodeIfPresent(Int.self, forKey: .hourBranchIndex),
+                      Calc.branches.indices.contains(index) {
+                hourBranch = Calc.branches[index] + "时"
+            } else {
+                hourBranch = "未时"
+            }
+            birthplace = try c.decodeIfPresent(String.self, forKey: .birthplace) ?? ""
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(useLunar, forKey: .useLunar)
+            try c.encode(year, forKey: .year)
+            try c.encode(month, forKey: .month)
+            try c.encode(day, forKey: .day)
+            try c.encode(isLeapMonth, forKey: .isLeapMonth)
+            try c.encode(hourBranch, forKey: .hourBranch)
+            try c.encode(hourBranchIndex, forKey: .hourBranchIndex)
+            try c.encode(birthplace, forKey: .birthplace)
+        }
+
+        /// PUT 请求体（与 encode 同字段，request() 走 [String: Any]）。
+        var requestBody: [String: Any] {
+            ["useLunar": useLunar, "year": year, "month": month, "day": day,
+             "isLeapMonth": isLeapMonth, "hourBranch": hourBranch,
+             "hourBranchIndex": hourBranchIndex, "birthplace": birthplace]
+        }
+    }
+
+    /// GET /me/birth-profile 返回：{birthProfile:{…}} / {profile:{…}} / 裸对象都接。
+    struct BirthProfileResponse: Decodable {
+        let birthProfile: BirthProfileDTO?
+        enum CodingKeys: String, CodingKey { case birthProfile, profile }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            if let nested = (try? c.decodeIfPresent(BirthProfileDTO.self, forKey: .birthProfile)) ?? nil {
+                birthProfile = nested
+            } else if let nested = (try? c.decodeIfPresent(BirthProfileDTO.self, forKey: .profile)) ?? nil {
+                birthProfile = nested
+            } else {
+                birthProfile = try? BirthProfileDTO(from: decoder)
+            }
+        }
+    }
+
+    /// 通知中心一条。createdAt 兼容 epoch 秒/毫秒与 ISO8601 字符串。
+    struct NotificationItem: Decodable, Identifiable, Hashable {
+        let id: String
+        let kind: String
+        let title: String
+        let body: String
+        let createdAt: Date?
+        let refId: String?
+        let read: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case id, kind, title, body, createdAt, refId, read
+            case createdAtSnake = "created_at"
+            case refIdSnake = "ref_id"
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = APIClient.flexibleString(c, [.id])
+            kind = (try? c.decodeIfPresent(String.self, forKey: .kind)) ?? nil ?? ""
+            title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? nil ?? ""
+            body = (try? c.decodeIfPresent(String.self, forKey: .body)) ?? nil ?? ""
+            if let epoch = (try? c.decodeIfPresent(Double.self, forKey: .createdAt)) ?? nil
+                ?? ((try? c.decodeIfPresent(Double.self, forKey: .createdAtSnake)) ?? nil) {
+                createdAt = Date(timeIntervalSince1970:
+                    epoch > 10_000_000_000 ? epoch / 1000 : epoch)
+            } else if let text = (try? c.decodeIfPresent(String.self, forKey: .createdAt)) ?? nil
+                ?? ((try? c.decodeIfPresent(String.self, forKey: .createdAtSnake)) ?? nil) {
+                createdAt = ISO8601DateFormatter().date(from: text)
+            } else {
+                createdAt = nil
+            }
+            let ref = APIClient.flexibleString(c, [.refId, .refIdSnake])
+            refId = ref.isEmpty ? nil : ref
+            read = APIClient.flexibleBool(c, [.read]) ?? false
+        }
+    }
+    struct NotificationsResponse: Decodable { let notifications: [NotificationItem] }
+
+    /// 好友一条：status=accepted 已是好友 / pending 待处理；
+    /// direction=incoming 对方加我（可接受/拒绝）/ outgoing 我加对方。
+    struct Friend: Decodable, Identifiable, Hashable {
+        let userId: String
+        let nickname: String?
+        let avatarUrl: String?
+        let status: String
+        let direction: String?
+        var id: String { userId }
+        var isAccepted: Bool { status == "accepted" }
+        var isPending: Bool { status == "pending" }
+        var isIncoming: Bool { direction == "incoming" }
+
+        enum CodingKeys: String, CodingKey {
+            case userId, id, nickname, avatarUrl, status, direction
+            case userIdSnake = "user_id"
+            case avatarUrlSnake = "avatar_url"
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            userId = APIClient.flexibleString(c, [.userId, .userIdSnake, .id])
+            nickname = try c.decodeIfPresent(String.self, forKey: .nickname)
+            avatarUrl = try c.decodeIfPresent(String.self, forKey: .avatarUrl)
+                ?? c.decodeIfPresent(String.self, forKey: .avatarUrlSnake)
+            status = (try? c.decodeIfPresent(String.self, forKey: .status)) ?? nil ?? ""
+            direction = try c.decodeIfPresent(String.self, forKey: .direction)
+        }
+    }
+    struct FriendsResponse: Decodable { let friends: [Friend] }
+
+    /// 合盘记录一条（GET /compat-records）。
+    struct CompatRecord: Decodable, Identifiable, Hashable {
+        let id: String
+        let partnerName: String?
+        let interpretation: String?
+        let createdAt: Date?
+
+        enum CodingKeys: String, CodingKey {
+            case id, partnerName, interpretation, createdAt
+            case partnerNameSnake = "partner_name"
+            case name
+            case createdAtSnake = "created_at"
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = APIClient.flexibleString(c, [.id])
+            partnerName = (try? c.decodeIfPresent(String.self, forKey: .partnerName)) ?? nil
+                ?? ((try? c.decodeIfPresent(String.self, forKey: .partnerNameSnake)) ?? nil)
+                ?? ((try? c.decodeIfPresent(String.self, forKey: .name)) ?? nil)
+            interpretation = (try? c.decodeIfPresent(String.self, forKey: .interpretation)) ?? nil
+            if let epoch = (try? c.decodeIfPresent(Double.self, forKey: .createdAt)) ?? nil
+                ?? ((try? c.decodeIfPresent(Double.self, forKey: .createdAtSnake)) ?? nil) {
+                createdAt = Date(timeIntervalSince1970:
+                    epoch > 10_000_000_000 ? epoch / 1000 : epoch)
+            } else if let text = (try? c.decodeIfPresent(String.self, forKey: .createdAt)) ?? nil
+                ?? ((try? c.decodeIfPresent(String.self, forKey: .createdAtSnake)) ?? nil) {
+                createdAt = ISO8601DateFormatter().date(from: text)
+            } else {
+                createdAt = nil
+            }
+        }
+    }
+    /// {records:[…]} / {compatRecords:[…]} 两种外壳都接。
+    struct CompatRecordsResponse: Decodable {
+        let records: [CompatRecord]
+        enum CodingKeys: String, CodingKey { case records, compatRecords }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            records = (try? c.decodeIfPresent([CompatRecord].self, forKey: .records)) ?? nil
+                ?? ((try? c.decodeIfPresent([CompatRecord].self, forKey: .compatRecords)) ?? nil)
+                ?? []
+        }
+    }
+
+    /// 搜索结果（GET /search?q=）：书 / 计划 / 流派。
+    /// 用轻量模型接，字段缺失不整页失败；UI 再映射到详情页模型。
+    struct SearchBook: Decodable, Identifiable, Hashable {
+        let id: String; let title: String
+        let author: String?; let intro: String?; let category: String?
+        enum CodingKeys: String, CodingKey { case id, title, author, intro, category }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = APIClient.flexibleString(c, [.id])
+            title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? nil ?? ""
+            author = try c.decodeIfPresent(String.self, forKey: .author)
+            intro = try c.decodeIfPresent(String.self, forKey: .intro)
+            category = try c.decodeIfPresent(String.self, forKey: .category)
+        }
+        var remoteBook: RemoteBook {
+            RemoteBook(id: id, title: title, category: category ?? "",
+                       author: author, intro: intro, coverColor: nil)
+        }
+    }
+    struct SearchPlan: Decodable, Identifiable, Hashable {
+        let id: String; let title: String
+        let subtitle: String?; let category: String?; let days: Int?
+        enum CodingKeys: String, CodingKey { case id, title, subtitle, category, days }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = APIClient.flexibleString(c, [.id])
+            title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? nil ?? ""
+            subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle)
+            category = try c.decodeIfPresent(String.self, forKey: .category)
+            days = try c.decodeIfPresent(Int.self, forKey: .days)
+        }
+        var remotePlan: RemotePlan {
+            RemotePlan(id: id, title: title, subtitle: subtitle,
+                       category: category ?? "", days: days ?? 0, contentJson: nil)
+        }
+    }
+    struct SearchSchool: Decodable, Identifiable, Hashable {
+        let id: String; let name: String
+        let tagline: String?; let region: String?
+        enum CodingKeys: String, CodingKey { case id, name, tagline, region }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = APIClient.flexibleString(c, [.id])
+            name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? nil ?? ""
+            tagline = try c.decodeIfPresent(String.self, forKey: .tagline)
+            region = try c.decodeIfPresent(String.self, forKey: .region)
+        }
+        /// 优先本地 21 派完整信息（tagline/inputHint），后端新流派用返回字段兜底。
+        var school: School {
+            SeedData.schools.first { $0.id == id }
+                ?? School(id: id, name: name, region: region ?? "",
+                          tagline: tagline ?? "", inputHint: "")
+        }
+    }
+    struct SearchResults: Decodable {
+        let books: [SearchBook]
+        let plans: [SearchPlan]
+        let schools: [SearchSchool]
+        enum CodingKeys: String, CodingKey { case books, plans, schools }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            books = (try? c.decodeIfPresent([SearchBook].self, forKey: .books)) ?? nil ?? []
+            plans = (try? c.decodeIfPresent([SearchPlan].self, forKey: .plans)) ?? nil ?? []
+            schools = (try? c.decodeIfPresent([SearchSchool].self, forKey: .schools)) ?? nil ?? []
+        }
+        var isEmpty: Bool { books.isEmpty && plans.isEmpty && schools.isEmpty }
+    }
+
+    /// POST /me/avatar 返回 {avatarUrl}（容错 avatar_url / url）。
+    struct AvatarUploadResponse: Decodable {
+        let avatarUrl: String?
+        enum CodingKeys: String, CodingKey { case avatarUrl, url
+            case avatarUrlSnake = "avatar_url" }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            avatarUrl = try c.decodeIfPresent(String.self, forKey: .avatarUrl)
+                ?? c.decodeIfPresent(String.self, forKey: .avatarUrlSnake)
+                ?? c.decodeIfPresent(String.self, forKey: .url)
+        }
+    }
+
+    /// 只关心成功与否的响应：{ok:true} / 裸对象都接，HTTP 2xx 即成功。
+    struct FlexibleOkResponse: Decodable {
+        let ok: Bool?
+        enum CodingKeys: String, CodingKey { case ok }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            ok = APIClient.flexibleBool(c, [.ok])
+        }
+    }
+
+    /// PATCH /me：只带要改的字段（nickname / avatarUrl，avatarUrl 可为
+    /// https 地址或 "preset:<id>" 预设头像标识）。
+    func updateProfile(nickname: String? = nil, avatarUrl: String? = nil) async throws {
+        var body: [String: Any] = [:]
+        if let nickname { body["nickname"] = nickname }
+        if let avatarUrl { body["avatarUrl"] = avatarUrl }
+        guard !body.isEmpty else { return }
+        let _: FlexibleOkResponse = try await request(
+            "me", method: "PATCH", body: body, auth: true)
+    }
+
+    /// 上传头像图片（base64），返回后端存好的 avatarUrl。
+    func uploadAvatar(imageData: Data, contentType: String) async throws -> String {
+        let r: AvatarUploadResponse = try await request(
+            "me/avatar", method: "POST",
+            body: ["imageBase64": imageData.base64EncodedString(),
+                   "contentType": contentType],
+            auth: true)
+        guard let url = r.avatarUrl, !url.isEmpty else { throw APIError.decoding }
+        return url
+    }
+
+    func birthProfile() async throws -> BirthProfileDTO? {
+        let r: BirthProfileResponse = try await request("me/birth-profile", auth: true)
+        return r.birthProfile
+    }
+
+    func saveBirthProfile(_ dto: BirthProfileDTO) async throws {
+        let _: FlexibleOkResponse = try await request(
+            "me/birth-profile", method: "PUT", body: dto.requestBody, auth: true)
+    }
+
+    func notifications() async throws -> [NotificationItem] {
+        let r: NotificationsResponse = try await request("notifications", auth: true)
+        return r.notifications
+    }
+
+    func friends() async throws -> [Friend] {
+        let r: FriendsResponse = try await request("friends", auth: true)
+        return r.friends
+    }
+
+    /// 输入邀请码加好友（对方接受前是 pending / outgoing）。
+    func addFriend(inviteCode: String) async throws {
+        let _: FlexibleOkResponse = try await request(
+            "friends", method: "POST", body: ["inviteCode": inviteCode], auth: true)
+    }
+
+    func acceptFriend(id: String) async throws {
+        let _: FlexibleOkResponse = try await request(
+            "friends/\(pathValue(id))/accept", method: "POST", body: [:], auth: true)
+    }
+
+    /// 删除好友 / 拒绝待处理请求，同一个接口。
+    func removeFriend(id: String) async throws {
+        let _: FlexibleOkResponse = try await request(
+            "friends/\(pathValue(id))", method: "DELETE", auth: true)
+    }
+
+    func compatRecords() async throws -> [CompatRecord] {
+        let r: CompatRecordsResponse = try await request("compat-records", auth: true)
+        return r.records
+    }
+
+    func search(_ query: String) async throws -> SearchResults {
+        try await request("search?q=\(queryValue(query))", auth: isLoggedIn)
+    }
+
+    /// path 段转义（好友 id 等）。
+    private func pathValue(_ value: String) -> String {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 
     func logout() { Keychain.token = nil }
