@@ -917,6 +917,7 @@ struct ChapterView: View {
     @State private var showLogin = false
     @State private var noteDraft = ""
     @State private var loginPrompt: String?
+    @Environment(\.colorScheme) private var colorScheme
     @State private var toast: String?
     @State private var sharePayload: SharePayload?
 
