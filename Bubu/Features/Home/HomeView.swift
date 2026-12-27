@@ -106,6 +106,9 @@ struct HomeView: View {
     @State private var showDailyChapter = false  // 「更多 > 阅读整篇」跳转
     @State private var showLogin = false        // 未登录点赞/铃铛/朋友时引导登录
     @State private var showCopiedToast = false  // 复制成功提示
+    @State private var showNotifications = false
+    @State private var showSearch = false
+    @State private var showStreak = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// 问候：未登录（或还没设昵称）只说「下午好」，登录后带真昵称。
@@ -154,6 +157,9 @@ struct HomeView: View {
                                 chapterTitle: viewModel.dailyChapterTitle ?? "整篇")
                 }
             }
+            .navigationDestination(isPresented: $showNotifications) { NotificationCenterView() }
+            .navigationDestination(isPresented: $showSearch) { SearchView() }
+            .navigationDestination(isPresented: $showStreak) { StreakDetailView() }
             .sheet(isPresented: $showLogin) {
                 LoginView()
                     .environmentObject(store)
@@ -250,6 +256,7 @@ struct HomeView: View {
                     if !store.checkedInToday {
                         withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) { store.checkIn() }
                     }
+                    showStreak = true
                 } label: {
                     HStack(spacing: 3) {
                         Image(systemName: "bolt.fill")
@@ -286,8 +293,8 @@ struct HomeView: View {
 
             // 铃铛：登录进通知中心，未登录弹登录。
             if store.isLoggedIn {
-                NavigationLink {
-                    NotificationCenterView()
+                Button {
+                    showNotifications = true
                 } label: {
                     bellIcon
                 }
@@ -305,8 +312,8 @@ struct HomeView: View {
                 .accessibilityLabel("通知中心，登录后查看")
             }
 
-            NavigationLink {
-                SearchView()
+            Button {
+                showSearch = true
             } label: {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 20))
@@ -1979,5 +1986,54 @@ struct CompatRecordsView: View {
             failed = records.isEmpty
         }
         loaded = true
+    }
+}
+
+
+/// 连卜详情：真数据（Store.checkinDays 来自后端 /me checkinDates）。
+struct StreakDetailView: View {
+    @EnvironmentObject private var store: BubuStore
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 8) {
+                    Image(systemName: "bolt.fill").foregroundStyle(DS.ColorToken.brandRed)
+                    Text("连卜 \(store.streak) 天").font(.system(size: 26, weight: .bold))
+                }
+                Text(store.checkedInToday ? "今天已卜，明天见。" : "今天还没卜，点下面打卡。")
+                    .foregroundStyle(DS.ColorToken.textSecondary)
+                if !store.checkedInToday {
+                    Button("今日打卡") { store.checkIn() }
+                        .font(.system(size: 16, weight: .semibold))
+                        .frame(maxWidth: .infinity).frame(height: 48)
+                        .background(DS.ColorToken.brandRed, in: RoundedRectangle(cornerRadius: 14))
+                        .foregroundStyle(.white)
+                }
+                Text("最近 7 天").font(.system(size: 17, weight: .bold)).padding(.top, 8)
+                HStack(spacing: 10) {
+                    ForEach(0..<7, id: \.self) { offset in
+                        let day = Calendar.current.date(byAdding: .day, value: offset - 6, to: Date())!
+                        let done = store.checkinDays.contains(Self.key(day))
+                        VStack(spacing: 6) {
+                            Text(Self.weekday(day)).font(.system(size: 12)).foregroundStyle(DS.ColorToken.textSecondary)
+                            Image(systemName: done ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(done ? DS.ColorToken.brandRed : DS.ColorToken.textSecondary)
+                            Text("\(Calendar.current.component(.day, from: day))").font(.system(size: 13))
+                        }.frame(maxWidth: .infinity)
+                    }
+                }
+                Text("累计打卡 \(store.checkinDays.count) 天").foregroundStyle(DS.ColorToken.textSecondary)
+            }.padding(20)
+        }
+        .background(DS.ColorToken.background)
+        .navigationTitle("连卜")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+    static func key(_ d: Date) -> String {
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; f.locale = Locale(identifier: "en_US_POSIX")
+        return f.string(from: d)
+    }
+    static func weekday(_ d: Date) -> String {
+        ["日","一","二","三","四","五","六"][Calendar.current.component(.weekday, from: d) - 1]
     }
 }
