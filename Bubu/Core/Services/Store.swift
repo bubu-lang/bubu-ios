@@ -50,6 +50,14 @@ final class BubuStore: ObservableObject {
         var days = planDone(planId)
         if days.contains(day) { days.remove(day) } else { days.insert(day) }
         planProgress[planId] = Array(days).sorted()
+        syncPlanProgress()
+    }
+
+    /// 计划进度同步账号（完整集合上报，取消打勾也同步）；失败保留本地，下次登录合并。
+    func syncPlanProgress() {
+        guard isLoggedIn else { return }
+        let snapshot = planProgress
+        Task { try? await APIClient.shared.savePlanProgress(snapshot) }
     }
     func recordRead(bookId: String, bookTitle: String, chapterId: String, chapterTitle: String) {
         lastRead = ["bookId": bookId, "bookTitle": bookTitle,
@@ -71,8 +79,31 @@ final class BubuStore: ObservableObject {
                 // 服务端打卡合并后，今天可能已打卡，断签提醒跟着重排。
                 NotificationManager.shared.reschedule()
             }
+            // 本地未登录时收藏的章节，登录后补传账号，不丢。
+            for chapterId in favorites {
+                try? await APIClient.shared.addFavorite(kind: "chapter", refId: chapterId)
+            }
             if let favs = try? await APIClient.shared.favorites() {
-                favorites.formUnion(favs.filter { $0.kind == "chapter" }.map(\.refId))
+                let chapterFavs = favs.filter { $0.kind == "chapter" }
+                favorites.formUnion(chapterFavs.map(\.refId))
+                for fav in chapterFavs {
+                    if let bookId = fav.bookId, !bookId.isEmpty,
+                       let bookTitle = fav.bookTitle, !bookTitle.isEmpty,
+                       let chapterTitle = fav.chapterTitle, !chapterTitle.isEmpty {
+                        favoriteMeta[fav.refId] =
+                            "\(bookTitle)|\(chapterTitle)|\(bookId)"
+                    }
+                }
+            }
+            if let remoteProgress = try? await APIClient.shared.planProgress() {
+                // 本地与账号取并集再上报，换手机/重登不丢，离线打勾也补上。
+                var merged = planProgress
+                for (planId, days) in remoteProgress {
+                    merged[planId] = Array(
+                        Set(merged[planId] ?? []).union(days)).sorted()
+                }
+                if merged != planProgress { planProgress = merged }
+                try? await APIClient.shared.savePlanProgress(merged)
             }
         }
     }
@@ -122,7 +153,8 @@ final class BubuStore: ObservableObject {
     /// 不清设备偏好：通知提醒开关/时间、推送 token 缓存都保留。
     /// （阅读字号等阅读设置目前不存在；将来加了也应放设备偏好、不随退出清。）
     /// 账号里的数据（连卜/收藏/好运/占卜记录）重新登录后 syncRemote 拉回；
-    /// 计划进度、最近阅读、生日档案只存本机，清掉无法恢复，退出前 UI 已提示。
+    /// 最近阅读、生日档案只存本机，清掉无法恢复，退出前 UI 已提示；
+    /// 计划进度已同步账号，重新登录拉回。
     func logout() {
         APIClient.shared.logout()
         remoteStats = nil
@@ -134,6 +166,11 @@ final class BubuStore: ObservableObject {
         lastRead = [:]
         nickname = "卜友"
         profile = BirthProfile()
+        // 本地阅读数据也清，避免换账号后看到上个账号高亮/笔记/书签。
+        for key in ["reading.localHighlights", "reading.localNotes",
+                    "reading.localBookmarks"] {
+            defaults.removeObject(forKey: key)
+        }
         isLoggedIn = false
         // 换号登录后推送 token 要重新上报给新账号；打卡清空后断签提醒恢复今晚。
         NotificationManager.shared.resetPushReport()
@@ -153,6 +190,21 @@ final class BubuStore: ObservableObject {
             cursor = cal.date(byAdding: .day, value: -1, to: cursor) ?? cursor
         }
         return count
+    }
+
+    /// 昵称先本地生效，登录时同步账号；失败保留本地并返回 false 供 UI 提示。
+    @MainActor
+    func saveNickname(_ raw: String) async -> Bool {
+        let name = String(raw.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))
+        guard !name.isEmpty else { return false }
+        nickname = name
+        guard isLoggedIn else { return true }
+        do {
+            try await APIClient.shared.updateNickname(name)
+            return true
+        } catch {
+            return false
+        }
     }
 
     func toggleFavorite(_ id: String) {

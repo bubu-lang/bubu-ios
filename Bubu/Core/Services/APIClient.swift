@@ -25,6 +25,8 @@ struct APIClient {
         let chapterId: String?
         let bookTitle: String?
         let chapterTitle: String?
+        /// 我是否已点赞（带登录态请求 /daily 时后端返回；未登录 nil）。
+        let liked: Bool?
 
         enum CodingKeys: String, CodingKey {
             case id, date, text, source
@@ -34,6 +36,7 @@ struct APIClient {
             case chapterIdSnake = "chapter_id"
             case bookTitleSnake = "book_title"
             case chapterTitleSnake = "chapter_title"
+            case liked
         }
 
         init(from decoder: Decoder) throws {
@@ -52,6 +55,7 @@ struct APIClient {
                 ?? c.decodeIfPresent(String.self, forKey: .bookTitleSnake)
             chapterTitle = try c.decodeIfPresent(String.self, forKey: .chapterTitle)
                 ?? c.decodeIfPresent(String.self, forKey: .chapterTitleSnake)
+            liked = try c.decodeIfPresent(Bool.self, forKey: .liked)
         }
     }
 
@@ -99,6 +103,16 @@ struct APIClient {
             case .bool(let v): return [pad + (v ? "是" : "否")]
             case .null: return [pad + "—"]
             case .array(let items):
+                // 后端盘面是 [{label,value}]，渲染成「命宫：…」而不是 label/value 键名。
+                let labeled = items.compactMap { item -> String? in
+                    guard case .object(let dict) = item,
+                          case .string(let label)? = dict["label"],
+                          let value = dict["value"] else { return nil }
+                    return pad + label + "：" + value.inlineText
+                }
+                if labeled.count == items.count, !items.isEmpty {
+                    return labeled
+                }
                 if items.allSatisfy({ if case .object = $0 { return false }; return true }) {
                     return [pad + items.map { $0.inlineText }.joined(separator: "、")]
                 }
@@ -214,13 +228,25 @@ struct APIClient {
     // MARK: 接口
 
     func daily() async throws -> DailyVerse {
-        let r: DailyResponse = try await request("daily")
+        // 带登录态拿 liked，心形状态与后端一致；未登录后端照常返回每日一卜。
+        let r: DailyResponse = try await request("daily", auth: isLoggedIn)
         return r.daily
     }
 
     func likeDaily(id: String) async throws {
         let _: OkResponse = try await request("daily/like", method: "POST",
                                               body: ["dailyId": id], auth: true)
+    }
+
+    func unlikeDaily(id: String) async throws {
+        let _: OkResponse = try await request("daily/like", method: "DELETE",
+                                              body: ["dailyId": id], auth: true)
+    }
+
+    /// 昵称同步到账号（PATCH /me）。
+    func updateNickname(_ nickname: String) async throws {
+        let _: OkResponse = try await request("me", method: "PATCH",
+                                              body: ["nickname": nickname], auth: true)
     }
 
     func checkIn() async throws -> Int {
@@ -312,7 +338,8 @@ struct APIClient {
     struct Battle: Decodable, Identifiable, Hashable {
         let id: String; let question: String; let optionsJson: String
         let revealAt: Int; let answer: String?; let votes: [BattleVote]
-        enum CodingKeys: String, CodingKey { case id, question, answer, votes
+        let myChoice: String?
+        enum CodingKeys: String, CodingKey { case id, question, answer, votes, myChoice
             case optionsJson = "options_json"; case revealAt = "reveal_at" }
         var options: [String] {
             (try? JSONDecoder().decode([String].self, from: Data(optionsJson.utf8))) ?? []
@@ -323,8 +350,13 @@ struct APIClient {
 
     struct Favorite: Decodable, Identifiable, Hashable {
         let id: String; let kind: String; let refId: String
-        enum CodingKeys: String, CodingKey { case id, kind; case refId = "ref_id" }
+        let bookId: String?; let bookTitle: String?; let chapterTitle: String?
+        enum CodingKeys: String, CodingKey {
+            case id, kind, bookId, bookTitle, chapterTitle
+            case refId = "ref_id"
+        }
     }
+    struct PlanProgressResponse: Decodable { let progress: [String: [Int]] }
     struct FavoritesResponse: Decodable { let favorites: [Favorite] }
 
     struct MeStats: Decodable { let favorites: Int; let checkins: Int; let readings: Int; let luck: Int }
@@ -338,14 +370,18 @@ struct APIClient {
     }
     struct ReadingsResponse: Decodable { let readings: [ReadingRecord] }
 
-    func books() async throws -> [RemoteBook] {
-        let r: BooksResponse = try await request("books"); return r.books
+    /// script: "simp" 简体（默认）/ "trad" 繁体原文，后端 OpenCC 转换+缓存。
+    func books(script: String = "simp") async throws -> [RemoteBook] {
+        let r: BooksResponse = try await request("books?script=\(script)"); return r.books
     }
-    func chapters(bookId: String) async throws -> [ChapterMeta] {
-        let r: ChaptersResponse = try await request("books/\(bookId)/chapters"); return r.chapters
+    func chapters(bookId: String, script: String = "simp") async throws -> [ChapterMeta] {
+        let r: ChaptersResponse = try await request(
+            "books/\(bookId)/chapters?script=\(script)"); return r.chapters
     }
-    func chapter(bookId: String, chapterId: String) async throws -> ChapterDetail {
-        let r: ChapterResponse = try await request("books/\(bookId)/chapters/\(chapterId)")
+    func chapter(bookId: String, chapterId: String,
+                 script: String = "simp") async throws -> ChapterDetail {
+        let r: ChapterResponse = try await request(
+            "books/\(bookId)/chapters/\(chapterId)?script=\(script)")
         return r.chapter
     }
     func media(category: String? = nil, kind: String? = nil) async throws -> [MediaItem] {
@@ -359,14 +395,28 @@ struct APIClient {
         let r: PlansResponse = try await request("plans"); return r.plans
     }
     func battles() async throws -> [Battle] {
-        let r: BattlesResponse = try await request("battles"); return r.battles
+        // 带登录态拿 myChoice，重进擂台也知道自己站了哪边。
+        let r: BattlesResponse = try await request("battles", auth: isLoggedIn)
+        return r.battles
     }
     func voteBattle(id: String, choice: String) async throws {
         let _: OkResponse = try await request("battles/\(id)/vote", method: "POST",
                                               body: ["choice": choice], auth: true)
     }
     func favorites() async throws -> [Favorite] {
-        let r: FavoritesResponse = try await request("favorites", auth: true); return r.favorites
+        let script = UserDefaults.standard.string(forKey: "reading.script") ?? "simp"
+        let r: FavoritesResponse = try await request(
+            "favorites?script=\(script)", auth: true)
+        return r.favorites
+    }
+    func planProgress() async throws -> [String: [Int]] {
+        let r: PlanProgressResponse = try await request("plans/progress", auth: true)
+        return r.progress
+    }
+    func savePlanProgress(_ progress: [String: [Int]]) async throws {
+        let _: OkResponse = try await request(
+            "plans/progress", method: "POST",
+            body: ["progress": progress], auth: true)
     }
     func addFavorite(kind: String, refId: String) async throws {
         let _: OkResponse = try await request("favorites", method: "POST",
@@ -411,20 +461,29 @@ struct APIClient {
         let chapterId: String
         let quote: String
         let color: String
+        /// 整章原文 UTF-16 偏移锚点（同句多处分别高亮）；旧数据 nil。
+        let startOffset: Int?
+        let endOffset: Int?
 
         enum CodingKeys: String, CodingKey {
             case id, quote, color
             case bookId, chapterId
             case bookIdSnake = "book_id"
             case chapterIdSnake = "chapter_id"
+            case startOffset, endOffset
+            case startOffsetSnake = "start_offset"
+            case endOffsetSnake = "end_offset"
         }
 
-        init(id: String, bookId: String, chapterId: String, quote: String, color: String) {
+        init(id: String, bookId: String, chapterId: String, quote: String, color: String,
+             startOffset: Int? = nil, endOffset: Int? = nil) {
             self.id = id
             self.bookId = bookId
             self.chapterId = chapterId
             self.quote = quote
             self.color = color
+            self.startOffset = startOffset
+            self.endOffset = endOffset
         }
 
         init(from decoder: Decoder) throws {
@@ -435,6 +494,10 @@ struct APIClient {
             quote = (try? c.decodeIfPresent(String.self, forKey: .quote)) ?? nil ?? ""
             let decodedColor = (try? c.decodeIfPresent(String.self, forKey: .color)) ?? nil
             color = (decodedColor?.isEmpty == false) ? decodedColor! : "yellow"
+            startOffset = (try? c.decodeIfPresent(Int.self, forKey: .startOffset)) ?? nil
+                ?? ((try? c.decodeIfPresent(Int.self, forKey: .startOffsetSnake)) ?? nil)
+            endOffset = (try? c.decodeIfPresent(Int.self, forKey: .endOffset)) ?? nil
+                ?? ((try? c.decodeIfPresent(Int.self, forKey: .endOffsetSnake)) ?? nil)
         }
     }
     struct HighlightsResponse: Decodable { let highlights: [Highlight] }
@@ -459,19 +522,23 @@ struct APIClient {
         let bookId: String
         let chapterId: String
         let body: String
+        /// 锚定的选区引文（选中文字写笔记时带上）；章级感想 nil。
+        let quote: String?
 
         enum CodingKeys: String, CodingKey {
-            case id, body
+            case id, body, quote
             case bookId, chapterId
             case bookIdSnake = "book_id"
             case chapterIdSnake = "chapter_id"
         }
 
-        init(id: String, bookId: String, chapterId: String, body: String) {
+        init(id: String, bookId: String, chapterId: String, body: String,
+             quote: String? = nil) {
             self.id = id
             self.bookId = bookId
             self.chapterId = chapterId
             self.body = body
+            self.quote = quote
         }
 
         init(from decoder: Decoder) throws {
@@ -480,6 +547,7 @@ struct APIClient {
             bookId = APIClient.flexibleString(c, [.bookId, .bookIdSnake])
             chapterId = APIClient.flexibleString(c, [.chapterId, .chapterIdSnake])
             body = (try? c.decodeIfPresent(String.self, forKey: .body)) ?? nil ?? ""
+            quote = (try? c.decodeIfPresent(String.self, forKey: .quote)) ?? nil
         }
     }
     struct NotesResponse: Decodable { let notes: [ReadingNote] }
@@ -556,13 +624,21 @@ struct APIClient {
 
     /// 新建高亮。后端只回 {ok:true} 时返回 nil，调用方用本地对象先行展示。
     func addHighlight(bookId: String, chapterId: String,
-                      quote: String, color: String) async throws -> Highlight? {
+                      quote: String, color: String,
+                      startOffset: Int? = nil, endOffset: Int? = nil) async throws -> Highlight? {
+        var body: [String: Any] = ["bookId": bookId, "chapterId": chapterId,
+                                   "quote": quote, "color": color]
+        if let startOffset { body["startOffset"] = startOffset }
+        if let endOffset { body["endOffset"] = endOffset }
         let r: HighlightResponse = try await request(
-            "highlights", method: "POST",
-            body: ["bookId": bookId, "chapterId": chapterId,
-                   "quote": quote, "color": color],
-            auth: true)
+            "highlights", method: "POST", body: body, auth: true)
         return r.highlight
+    }
+
+    /// 已有高亮改色（PATCH /highlights/:id）。
+    func recolorHighlight(id: String, color: String) async throws {
+        let _: OkResponse = try await request(
+            "highlights/\(id)", method: "PATCH", body: ["color": color], auth: true)
     }
 
     func deleteHighlight(_ highlight: Highlight) async throws {
@@ -570,6 +646,7 @@ struct APIClient {
                                    "chapterId": highlight.chapterId,
                                    "quote": highlight.quote]
         if !highlight.id.isEmpty { body["id"] = highlight.id }
+        if let startOffset = highlight.startOffset { body["startOffset"] = startOffset }
         let _: OkResponse = try await request("highlights", method: "DELETE",
                                               body: body, auth: true)
     }
@@ -580,11 +657,12 @@ struct APIClient {
         return r.notes
     }
 
-    func addNote(bookId: String, chapterId: String, body: String) async throws -> ReadingNote? {
+    func addNote(bookId: String, chapterId: String, body: String,
+                 quote: String? = nil) async throws -> ReadingNote? {
+        var payload: [String: Any] = ["bookId": bookId, "chapterId": chapterId, "body": body]
+        if let quote, !quote.isEmpty { payload["quote"] = quote }
         let r: NoteResponse = try await request(
-            "notes", method: "POST",
-            body: ["bookId": bookId, "chapterId": chapterId, "body": body],
-            auth: true)
+            "notes", method: "POST", body: payload, auth: true)
         return r.note
     }
 
