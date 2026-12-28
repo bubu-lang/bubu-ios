@@ -12,7 +12,7 @@ final class DivinationViewModel: ObservableObject {
     @Published var isLoading = false
     @Published var errorMessage: String?
     @Published var backendChart: String?
-    @Published var backendChartItems: [(label: String, value: String)] = []
+    @Published var backendChartItems: [(label: String, value: String, image: String?, reversed: Bool)] = []
     @Published var backendInterpretation: String?
     @Published var backendCached = false
     /// 道具结果（提交时传后端）：六爻爻值 / 选牌下标 / 报数。
@@ -1145,7 +1145,7 @@ struct CompatibilityView: View {
     }
     @State private var loading = false
     @State private var chart: String?
-    @State private var chartItems: [(label: String, value: String)] = []
+    @State private var chartItems: [(label: String, value: String, image: String?, reversed: Bool)] = []
     @State private var interpretation: String?
     @State private var error: String?
     @State private var showLogin = false
@@ -1989,10 +1989,10 @@ struct CardPickToolView: View {
             return "心里想着要问的事，先洗牌，再凭感觉抽\(pickCount)张\(kindName)。"
         }
         if revealed {
-            return "牌已翻开，真实牌面见下方盘面。点「卜一下」看解读。"
+            return "选好了。点「卜一下」，牌面会在下方盘面翻开。"
         }
         if picked.count == pickCount {
-            return "选好了，正在翻牌…"
+            return "选好了。"
         }
         return total > 40
             ? "横滑牌扇，凭感觉点选\(pickCount)张（已选 \(picked.count)/\(pickCount)），再点一次可取消。"
@@ -2062,10 +2062,10 @@ struct CardPickToolView: View {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .stroke(accent.opacity(0.5), lineWidth: 1)
                     VStack(spacing: 6) {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 24))
+                        Image(systemName: "hand.tap")
+                            .font(.system(size: 22))
                             .foregroundStyle(accent)
-                        Text("牌面见盘面")
+                        Text("卜一下翻开")
                             .font(.system(size: 10))
                             .foregroundStyle(DS.ColorToken.textSecondary)
                     }
@@ -2203,28 +2203,42 @@ struct CardPickToolView: View {
     }
 }
 
-/// 自绘牌背：渐变底 + 内框 + 「卜」字，不用任何现成牌面图。
+/// 牌背：自绘菱格纹 + 金框「卜」字图案图（R2 media/cards/back.jpg），
+/// 加载失败回退渐变 + 内框 + 「卜」字。装饰图不参与命中。
 struct CardBackView: View {
     let accent: Color
     var selected: Bool = false
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(LinearGradient(colors: [accent, accent.opacity(0.72)],
-                                     startPoint: .topLeading,
-                                     endPoint: .bottomTrailing))
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .stroke(Color.white.opacity(0.55), lineWidth: 1)
-                .padding(4)
-            Text("卜")
-                .font(.system(size: 17, weight: .bold, design: .serif))
-                .foregroundStyle(.white.opacity(0.9))
+        AsyncImage(
+            url: URL(string: "https://snaptiksave.pro/media/file/media/cards/back.jpg"),
+            transaction: Transaction(animation: .easeInOut(duration: 0.2))
+        ) { phase in
+            switch phase {
+            case .success(let image):
+                image.resizable().scaledToFill()
+            default:
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(LinearGradient(colors: [accent, accent.opacity(0.72)],
+                                             startPoint: .topLeading,
+                                             endPoint: .bottomTrailing))
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .stroke(Color.white.opacity(0.55), lineWidth: 1)
+                        .padding(4)
+                    Text("卜")
+                        .font(.system(size: 17, weight: .bold, design: .serif))
+                        .foregroundStyle(.white.opacity(0.9))
+                }
+            }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
             .stroke(DS.ColorToken.brandRed,
                     lineWidth: selected ? 2.5 : 0))
         .shadow(color: .black.opacity(0.10), radius: 3, y: 2)
+        .allowsHitTesting(false)
     }
 }
 
