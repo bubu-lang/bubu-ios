@@ -91,14 +91,20 @@ struct DivinationView: View {
     /// 山水头卡：招牌页的门面。
     private var heroCard: some View {
         ZStack(alignment: .bottomLeading) {
-            Image("mountain")
-                .resizable()
-                .scaledToFill()
+            // scaledToFill 溢出命中区会盖住上方内容：overlay + 不参与命中。
+            Color.clear
                 .frame(height: 190)
                 .frame(maxWidth: .infinity)
+                .overlay {
+                    Image("mountain")
+                        .resizable()
+                        .scaledToFill()
+                }
                 .clipped()
+                .allowsHitTesting(false)
             LinearGradient(colors: [.clear, .black.opacity(0.55)],
                            startPoint: .center, endPoint: .bottom)
+                .allowsHitTesting(false)
             VStack(alignment: .leading, spacing: 4) {
                 Text("21派真排盘")
                     .font(DS.FontToken.sub)
