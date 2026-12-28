@@ -755,7 +755,7 @@ struct MoodDetailView: View {
             } else if mood.id == "money" {
                 if let plan = PlanData.plans.first(where: { $0.id == "zhuanyun7" }) {
                     NavigationLink { PlanDetailView(plan: plan) } label: {
-                        moodActionRow("7天转运", "每日一卜 + 一件小事")
+                        moodActionRow("7天好状态", "每日一卜 + 一件小事")
                     }.buttonStyle(.plain)
                 }
             }
