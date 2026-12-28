@@ -91,8 +91,30 @@ struct APIClient {
             else { self = .null }
         }
 
-        /// 盘面展示文本：对象逐行「键：值」，嵌套缩进。
+        /// 盘面展示文本：对象逐行「键：值」，嵌套缩进（复制/分享用）。
         var displayText: String { lines(indent: 0).joined(separator: "\n") }
+
+        /// 结构化盘面项：后端 [{label,value}] 原样拆出给 ChartCardView 排版；
+        /// 对象形态按 key 拆；拆不出来返回空，调用方回退 displayText。
+        var chartItems: [(label: String, value: String)] {
+            switch self {
+            case .array(let items):
+                return items.compactMap { item in
+                    guard case .object(let dict) = item,
+                          case .string(let label)? = dict["label"],
+                          let value = dict["value"] else { return nil }
+                    return (label: label, value: value.inlineText)
+                }
+            case .object(let dict):
+                return dict.keys.sorted().map { key in
+                    (label: key, value: dict[key]?.inlineText ?? "—")
+                }
+            case .string(let value):
+                return value.isEmpty ? [] : [(label: "盘面", value: value)]
+            case .number, .bool, .null:
+                return []
+            }
+        }
 
         private func lines(indent: Int) -> [String] {
             let pad = String(repeating: "  ", count: indent)
