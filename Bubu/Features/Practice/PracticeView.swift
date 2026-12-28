@@ -186,6 +186,7 @@ struct PracticeView: View {
                     .frame(height: 150)
                     .frame(maxWidth: .infinity)
                     .clipped()
+                    .contentShape(Rectangle()) // 竖图溢出命中区不得盖住上方卡片
                 VStack(alignment: .leading, spacing: 7) {
                     Text(plan.title)
                         .font(DS.FontToken.cardTitle)
@@ -225,6 +226,7 @@ struct PracticeView: View {
                 .scaledToFill()
                 .frame(width: 64, height: 64)
                 .clipShape(RoundedRectangle(cornerRadius: DS.Radius.small, style: .continuous))
+                .contentShape(Rectangle())
             VStack(alignment: .leading, spacing: 4) {
                 Text(plan.title)
                     .font(DS.FontToken.title)
@@ -300,6 +302,7 @@ struct PlanDetailView: View {
                     .frame(height: 190)
                     .frame(maxWidth: .infinity)
                     .clipShape(RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous))
+                    .allowsHitTesting(false) // 装饰头图，溢出命中区不得盖住导航栏
                     .riseIn(0)
 
                 VStack(alignment: .leading, spacing: 7) {
@@ -514,6 +517,7 @@ struct CourseDetailView: View {
                     .frame(height: 200)
                     .frame(maxWidth: .infinity)
                     .clipShape(RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous))
+                    .allowsHitTesting(false) // 装饰头图，溢出命中区不得盖住导航栏
                     .riseIn(0)
 
                 VStack(alignment: .leading, spacing: 5) {
@@ -768,6 +772,7 @@ struct CourseDetailView: View {
             .frame(width: 160, height: 120)
             .background(DS.ColorToken.surface)
             .clipShape(RoundedRectangle(cornerRadius: DS.Radius.small, style: .continuous))
+            .contentShape(Rectangle())
             Text(item.name)
                 .font(DS.FontToken.caption)
                 .foregroundStyle(DS.ColorToken.textPrimary)
