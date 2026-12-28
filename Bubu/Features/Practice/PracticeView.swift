@@ -63,7 +63,7 @@ enum PlanData {
              days: 7, doneDays: 0, image: "mountain", daily: "两手托天理三焦"),
         Plan(id: "sleep7", title: "7天睡个好觉", subtitle: "睡前放松 + 心经",
              days: 7, doneDays: 0, image: "daily-marble", daily: "身体扫描 10 分钟"),
-        Plan(id: "zhuanyun7", title: "7天转运", subtitle: "每日一卜 + 一件小事",
+        Plan(id: "zhuanyun7", title: "7天好状态", subtitle: "每日一卜 + 一件小事",
              days: 7, doneDays: 0, image: "mountain", daily: "卜一下，做一件小事"),
         Plan(id: "daodejing21", title: "21天道德经", subtitle: "每天四章，读完五千言",
              days: 21, doneDays: 0, image: "daily-marble", daily: "第一至四章"),
@@ -526,6 +526,13 @@ struct CourseDetailView: View {
                         .foregroundStyle(DS.ColorToken.textSecondary)
                 }
                 .riseIn(1)
+
+                Text("安全提示：本练习为传统健身文化参考，不构成医疗建议或治疗方案。孕妇、心脑血管及慢性病患者、急性损伤期人群请在医生指导下进行；如感不适，请立即停止。")
+                    .font(DS.FontToken.sub)
+                    .foregroundStyle(DS.ColorToken.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .dsCard()
+                    .riseIn(2)
 
                 mediaSection.riseIn(2)
 
