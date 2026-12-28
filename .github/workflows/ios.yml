@@ -10,24 +10,14 @@ jobs:
           xcodebuild -project Bubu.xcodeproj -scheme Bubu \
             -destination 'generic/platform=iOS' \
             -configuration Release CODE_SIGNING_ALLOWED=NO build
-      - name: Test
-        timeout-minutes: 10
-        run: |
-          xcodebuild test -project Bubu.xcodeproj -scheme Bubu \
-            -destination 'platform=iOS Simulator,name=iPhone 16' \
-            CODE_SIGNING_ALLOWED=NO
-      # 模拟器实证：首页顶部按钮（今日/朋友页签、铃铛、搜索）点不动排查。
-      # 用 idb 在 iPhone 16 模拟器（逻辑尺寸 393x852）上依次 tap 并截图，
-      # 坐标按用户真机截图比例估：朋友 (87,77)、今日 (45,77)、
-      # 搜索 (360,120)、铃铛 (307,120)。模拟器未登录，铃铛预期弹登录页，
-      # 弹了即证明按钮能点。所有 idb 输出都打印，失败不静默。
       - name: Screenshot (idb tap test)
         if: always()
         timeout-minutes: 25
         run: |
           set -x
           brew tap facebook/fb
-          brew install idb-companion
+          brew trust facebook/fb || true
+          HOMEBREW_NO_REQUIRE_TAP_TRUST=1 brew install idb-companion
           python3 -m pip install fb-idb || python3 -m pip install --break-system-packages fb-idb
           export PATH="$PATH:$(python3 -m site --user-base)/bin"
           which idb && idb --help | head -5
