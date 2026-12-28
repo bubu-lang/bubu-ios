@@ -485,11 +485,11 @@ struct AITextView: View {
 /// 其他流派：前 3 个关键项大字卡片，其余折叠进「详细盘面」。
 struct ChartCardView: View {
     let title: String
-    let items: [(label: String, value: String)]
+    let items: [(label: String, value: String, image: String?, reversed: Bool)]
     @State private var expanded = false
 
     init(title: String = "盘面",
-         items: [(label: String, value: String)]) {
+         items: [(label: String, value: String, image: String?, reversed: Bool)]) {
         self.title = title
         self.items = items
     }
@@ -506,6 +506,9 @@ struct ChartCardView: View {
                         .font(DS.FontToken.caption)
                         .foregroundStyle(DS.ColorToken.textSecondary)
                 }
+            }
+            if !cardItems.isEmpty {
+                cardFacesRow
             }
             if isBazi {
                 baziContent
@@ -679,11 +682,11 @@ struct ChartCardView: View {
 
     // MARK: 其他流派
 
-    private var keyItems: [(label: String, value: String)] {
+    private var keyItems: [(label: String, value: String, image: String?, reversed: Bool)] {
         isBazi ? [] : Array(items.prefix(3))
     }
 
-    private var detailItems: [(label: String, value: String)] {
+    private var detailItems: [(label: String, value: String, image: String?, reversed: Bool)] {
         if isBazi {
             let shown = ["四柱", "五行分布", "日主"]
             return items.filter { item in
@@ -691,6 +694,47 @@ struct ChartCardView: View {
             }
         }
         return Array(items.dropFirst(3))
+    }
+
+    /// 带牌面图的盘面项（塔罗/雷诺曼/神谕卡/卢恩）。
+    private var cardItems: [(label: String, value: String, image: String?, reversed: Bool)] {
+        items.filter { $0.image != nil }
+    }
+
+    private var cardFacesRow: some View {
+        HStack(alignment: .top, spacing: 12) {
+            ForEach(Array(cardItems.enumerated()), id: \.offset) { _, item in
+                VStack(spacing: 6) {
+                    CardFaceView(path: item.image ?? "",
+                                 reversed: item.reversed)
+                        .frame(width: 92, height: 138)
+                    Text(item.label)
+                        .font(DS.FontToken.caption)
+                        .foregroundStyle(DS.ColorToken.textSecondary)
+                    Text(cardName(item.value))
+                        .font(.system(size: 13, weight: .semibold))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    /// 「愚者正位，…」/「第1号「骑士」：…」/「Fehu（费胡·牛）正位——…」取牌名。
+    private func cardName(_ value: String) -> String {
+        if let open = value.firstIndex(of: "「"),
+           let close = value.firstIndex(of: "」"), open < close {
+            return String(value[value.index(after: open)..<close])
+        }
+        var name = value
+        for sep in ["正位", "逆位", "（", "，", "："] {
+            if let range = name.range(of: sep) {
+                name = String(name[..<range.lowerBound])
+            }
+        }
+        return name
     }
 
     private var keyCards: some View {
@@ -736,5 +780,42 @@ struct ChartCardView: View {
             }
         }
         .padding(.top, 8)
+    }
+}
+
+
+/// 真实牌面图（R2 media/cards/...），逆位倒置显示。加载失败回退牌背图案。
+struct CardFaceView: View {
+    let path: String
+    var reversed: Bool = false
+
+    var body: some View {
+        AsyncImage(
+            url: URL(string: "https://snaptiksave.pro/media/file/" + path),
+            transaction: Transaction(animation: .easeInOut(duration: 0.25))
+        ) { phase in
+            switch phase {
+            case .success(let image):
+                image.resizable().scaledToFill()
+            default:
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(LinearGradient(
+                            colors: [Color(red: 0.12, green: 0.13, blue: 0.28),
+                                     Color(red: 0.05, green: 0.06, blue: 0.16)],
+                            startPoint: .top, endPoint: .bottom))
+                    Text("卜")
+                        .font(.system(size: 30, weight: .bold, design: .serif))
+                        .foregroundStyle(Color(red: 0.94, green: 0.86, blue: 0.67))
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .stroke(Color.black.opacity(0.15), lineWidth: 1))
+        .rotationEffect(.degrees(reversed ? 180 : 0))
+        .shadow(color: .black.opacity(0.18), radius: 4, y: 2)
+        .allowsHitTesting(false)
     }
 }
