@@ -102,8 +102,7 @@ struct HomeView: View {
     @EnvironmentObject private var store: BubuStore
     @StateObject private var viewModel = HomeViewModel()
     @State private var tab = 0            // 0 今日 / 1 朋友
-    @State private var breathing = false  // 每日一卜卡图片呼吸缩放
-    @State private var showCopiedToast = false  // 复制成功提示
+    // build 15：删 breathing 呼吸动画 + overlay toast（首页独有嫌疑，一次去掉）。
     // 导航统一走 path + 单个 navigationDestination(for:)。
     // build 10/11 在同一视图上挂 4 个 navigationDestination(isPresented:)
     // 在 iOS 26 上互相冲突，三个入口点了不跳；path 是官方推荐写法。
@@ -117,11 +116,13 @@ struct HomeView: View {
     // 改为单一 .sheet(item:) 枚举统一管登录/连卜，挂在 NavigationStack 上；
     // 单一 .fullScreenCover(item:) 管通知/搜索，挂在 ScrollView 上；
     // alert 挂到内层 VStack。同一视图只留一个 presentation。
+    // build 15：build14 仍点不动。去掉首页独有嫌疑：breathing repeatForever、
+    // dailyHeroCard GeometryReader、顶部两排 riseIn/PressableStyle/withAnimation、
+    // overlay toast。保留 build14 presentation 分层。未实测前不宣称修好。
     @State private var activeSheet: HomeSheet?
     enum HomeSheet: String, Identifiable { case login, streak; var id: String { rawValue } }
     @State private var activePage: HomePage?
     enum HomePage: String, Identifiable { case notifications, search; var id: String { rawValue } }
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// 问候：未登录（或还没设昵称）只说「下午好」，登录后带真昵称。
     private var greeting: String {
@@ -143,8 +144,9 @@ struct HomeView: View {
         NavigationStack(path: $path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: DS.Spacing.cardGap) {
-                    topTabs.riseIn(0)
-                    greetingRow.riseIn(1)
+                    // zIndex 兜底：下方卡片图片溢出不得盖住顶部两行命中区。
+                    topTabs.zIndex(1)
+                    greetingRow.zIndex(1)
                     if tab == 0 {
                         dailyHeroCard.riseIn(2)
                         guidedCard.riseIn(3)
@@ -209,19 +211,6 @@ struct HomeView: View {
                 }
                 .environmentObject(store)
             }
-            .overlay(alignment: .bottom) {
-                if showCopiedToast {
-                    Text("已复制")
-                        .font(.system(size: 14, weight: .semibold))
-                        .padding(.horizontal, 18)
-                        .frame(height: 38)
-                        .background(Color.primary, in: Capsule())
-                        .foregroundStyle(DS.ColorToken.onAccent)
-                        .padding(.bottom, 24)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                        .accessibilityLabel("已复制到剪贴板")
-                }
-            }
             .task {
                 store.syncRemote()
                 await viewModel.load()
@@ -255,16 +244,8 @@ struct HomeView: View {
     }
 
     private func copyDaily() {
+        // build 15：删 overlay toast 提示，复制功能保留。
         UIPasteboard.general.string = dailyShareText
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-            showCopiedToast = true
-        }
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 1_600_000_000)
-            withAnimation(.easeOut(duration: 0.25)) {
-                showCopiedToast = false
-            }
-        }
     }
 
     // MARK: 顶部页签「今日 | 朋友」
@@ -273,7 +254,7 @@ struct HomeView: View {
         HStack(spacing: 22) {
             ForEach(Array(["今日", "朋友"].enumerated()), id: \.offset) { index, title in
                 Button {
-                    withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) { tab = index }
+                    tab = index
                 } label: {
                     VStack(spacing: 5) {
                         Text(title)
@@ -286,7 +267,7 @@ struct HomeView: View {
                             .frame(width: 34, height: 3)
                     }
                 }
-                .buttonStyle(PressableStyle())
+                .buttonStyle(.plain)
                 .accessibilityAddTraits(tab == index ? [.isSelected] : [])
             }
             Spacer()
@@ -305,7 +286,7 @@ struct HomeView: View {
             if store.isLoggedIn {
                 Button {
                     if !store.checkedInToday {
-                        withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) { store.checkIn() }
+                        store.checkIn()
                     }
                     activeSheet = .streak
                 } label: {
@@ -322,7 +303,7 @@ struct HomeView: View {
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(PressableStyle())
+                .buttonStyle(.plain)
                 .accessibilityLabel(store.checkedInToday
                                     ? "连卜 \(store.streak) 天，今天已卜"
                                     : "连卜 \(store.streak) 天，点一下打卡")
@@ -338,7 +319,7 @@ struct HomeView: View {
                         .background(DS.ColorToken.brandRed, in: Capsule())
                         .foregroundStyle(.white)
                 }
-                .buttonStyle(PressableStyle())
+                .buttonStyle(.plain)
                 .accessibilityLabel("登录")
             }
 
@@ -347,7 +328,7 @@ struct HomeView: View {
                 Button { activePage = .notifications } label: {
                     bellIcon
                 }
-                .buttonStyle(PressableStyle())
+                .buttonStyle(.plain)
                 .padding(.leading, 4)
                 .accessibilityLabel("通知中心")
             } else {
@@ -356,7 +337,7 @@ struct HomeView: View {
                 } label: {
                     bellIcon
                 }
-                .buttonStyle(PressableStyle())
+                .buttonStyle(.plain)
                 .padding(.leading, 4)
                 .accessibilityLabel("通知中心，登录后查看")
             }
@@ -386,57 +367,61 @@ struct HomeView: View {
     // MARK: 每日一卜卡（高度约为卡宽 0.7，比 build5 的 1.05 矮约 1/3）
 
     private var dailyHeroCard: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .bottomLeading) {
-                Image("daily-marble")
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: geo.size.width, height: geo.size.width * 0.7)
-                    .scaleEffect(breathing ? 1.06 : 1.0)
-                    .clipped()
-
-                LinearGradient(
-                    stops: [
-                        .init(color: .black.opacity(0.28), location: 0),
-                        .init(color: .clear, location: 0.38),
-                        .init(color: .black.opacity(0.48), location: 1),
-                    ],
-                    startPoint: .top, endPoint: .bottom)
-
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("每日一卜")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.85))
-                    Text(viewModel.daily.source)
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.top, 2)
-
-                    Spacer()
-
-                    Text(viewModel.daily.line)
-                        .font(.system(size: 24, weight: .semibold, design: .serif))
-                        .foregroundStyle(.white)
-                        .lineSpacing(6)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    Spacer()
-
-                    heroActions
+        // build 15：去 GeometryReader + breathing，普通 ZStack 固定高度。
+        // 根因修复：daily-marble 是 9:16 竖图，scaledToFill 渲染高度远超 260，
+        // 向上溢出约 188pt 且 clipped 裁不掉命中区，正好盖住顶部两行。
+        // 背景图改挂 overlay + allowsHitTesting(false)，彻底不参与命中。
+        ZStack(alignment: .bottomLeading) {
+            Color.clear
+                .frame(maxWidth: .infinity)
+                .frame(height: 260)
+                .overlay {
+                    Image("daily-marble")
+                        .resizable()
+                        .scaledToFill()
                 }
-                .padding(18)
+                .clipped()
+                .allowsHitTesting(false)
+
+            LinearGradient(
+                stops: [
+                    .init(color: .black.opacity(0.28), location: 0),
+                    .init(color: .clear, location: 0.38),
+                    .init(color: .black.opacity(0.48), location: 1),
+                ],
+                startPoint: .top, endPoint: .bottom)
+            .frame(height: 260)
+            .allowsHitTesting(false)
+
+            VStack(alignment: .leading, spacing: 0) {
+                Text("每日一卜")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.85))
+                Text(viewModel.daily.source)
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.top, 2)
+
+                Spacer()
+
+                Text(viewModel.daily.line)
+                    .font(.system(size: 24, weight: .semibold, design: .serif))
+                    .foregroundStyle(.white)
+                    .lineSpacing(6)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Spacer()
+
+                heroActions
             }
-            .frame(height: geo.size.width * 0.7)
-            .clipShape(RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous))
-            .shadow(color: .black.opacity(0.12), radius: 14, y: 4)
+            .padding(18)
+            .frame(height: 260)
         }
-        .aspectRatio(1 / 0.7, contentMode: .fit)
-        .onAppear {
-            guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 8).repeatForever(autoreverses: true)) {
-                breathing = true
-            }
-        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 260)
+        .clipShape(RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous))
+        .shadow(color: .black.opacity(0.12), radius: 14, y: 4)
         .accessibilityElement(children: .contain)
     }
 
