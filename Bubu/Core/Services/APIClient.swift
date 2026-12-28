@@ -96,21 +96,28 @@ struct APIClient {
 
         /// 结构化盘面项：后端 [{label,value}] 原样拆出给 ChartCardView 排版；
         /// 对象形态按 key 拆；拆不出来返回空，调用方回退 displayText。
-        var chartItems: [(label: String, value: String)] {
+        var chartItems: [(label: String, value: String, image: String?, reversed: Bool)] {
             switch self {
             case .array(let items):
                 return items.compactMap { item in
                     guard case .object(let dict) = item,
                           case .string(let label)? = dict["label"],
                           let value = dict["value"] else { return nil }
-                    return (label: label, value: value.inlineText)
+                    var image: String? = nil
+                    if case .string(let path)? = dict["image"] { image = path }
+                    var reversed = false
+                    if case .bool(let flag)? = dict["reversed"] { reversed = flag }
+                    return (label: label, value: value.inlineText,
+                            image: image, reversed: reversed)
                 }
             case .object(let dict):
                 return dict.keys.sorted().map { key in
-                    (label: key, value: dict[key]?.inlineText ?? "—")
+                    (label: key, value: dict[key]?.inlineText ?? "—",
+                     image: nil, reversed: false)
                 }
             case .string(let value):
-                return value.isEmpty ? [] : [(label: "盘面", value: value)]
+                return value.isEmpty ? [] : [(label: "盘面", value: value,
+                                              image: nil, reversed: false)]
             case .number, .bool, .null:
                 return []
             }
