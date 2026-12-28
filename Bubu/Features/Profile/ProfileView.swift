@@ -644,7 +644,7 @@ struct ProfileView: View {
                                 }
                                 if let interpretation = record.interpretation,
                                    !interpretation.isEmpty {
-                                    Text(interpretation)
+                                    Text(AIMarkdown.plainText(interpretation))
                                         .font(DS.FontToken.caption)
                                         .foregroundStyle(DS.ColorToken.textSecondary)
                                         .lineLimit(2)
@@ -1023,6 +1023,7 @@ struct AvatarView: View {
                 }
                 .frame(width: size, height: size)
                 .clipShape(Circle())
+                .contentShape(Circle())
             } else {
                 fallback
             }
@@ -1262,6 +1263,7 @@ struct EditProfileView: View {
                         .scaledToFill()
                         .frame(width: 72, height: 72)
                         .clipShape(Circle())
+                        .contentShape(Circle())
                         .accessibilityHidden(true)
                 } else {
                     AvatarView(avatarUrl: previewAvatarUrl,
@@ -1544,10 +1546,7 @@ struct ReadingRecordDetailView: View {
                         .foregroundStyle(DS.ColorToken.textSecondary)
                     if let interpretation = record.interpretation,
                        !interpretation.isEmpty {
-                        Text(interpretation)
-                            .font(DS.FontToken.body)
-                            .lineSpacing(6)
-                            .fixedSize(horizontal: false, vertical: true)
+                        AITextView(text: interpretation)
                         AIDisclaimerFooter(text: interpretation)
                     } else {
                         Text("这次没留下解读文字。")
