@@ -22,6 +22,7 @@ jobs:
       # 搜索 (360,120)、铃铛 (307,120)。模拟器未登录，铃铛预期弹登录页，
       # 弹了即证明按钮能点。所有 idb 输出都打印，失败不静默。
       - name: Screenshot (idb tap test)
+        if: always()
         timeout-minutes: 25
         run: |
           set -x
