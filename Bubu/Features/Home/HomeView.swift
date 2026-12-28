@@ -103,7 +103,6 @@ struct HomeView: View {
     @StateObject private var viewModel = HomeViewModel()
     @State private var tab = 0            // 0 今日 / 1 朋友
     @State private var breathing = false  // 每日一卜卡图片呼吸缩放
-    @State private var showLogin = false        // 未登录点赞/铃铛/朋友时引导登录
     @State private var showCopiedToast = false  // 复制成功提示
     // 导航统一走 path + 单个 navigationDestination(for:)。
     // build 10/11 在同一视图上挂 4 个 navigationDestination(isPresented:)
@@ -111,8 +110,15 @@ struct HomeView: View {
     @State private var path = NavigationPath()
     enum Route: Hashable { case dailyChapter }
     // build 13（按用户截图）：连卜=底部半屏弹窗；通知/搜索=完整页面
-    // （fullScreenCover 全屏呈现，保证能点开，视觉是页面带返回）。
-    @State private var showStreak = false
+    // （fullScreenCover 全屏呈现，视觉是页面带返回）。
+    // build 14：build 13 实测三入口仍点不动。怀疑 ScrollView 上同时挂
+    // .sheet(showLogin)+.sheet(showStreak)+.fullScreenCover(activePage)
+    // 多个 presentation 修饰符互相冲突（SwiftUI 已知问题）。
+    // 改为单一 .sheet(item:) 枚举统一管登录/连卜，挂在 NavigationStack 上；
+    // 单一 .fullScreenCover(item:) 管通知/搜索，挂在 ScrollView 上；
+    // alert 挂到内层 VStack。同一视图只留一个 presentation。
+    @State private var activeSheet: HomeSheet?
+    enum HomeSheet: String, Identifiable { case login, streak; var id: String { rawValue } }
     @State private var activePage: HomePage?
     enum HomePage: String, Identifiable { case notifications, search; var id: String { rawValue } }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -145,12 +151,23 @@ struct HomeView: View {
                         personaCard.riseIn(4)
                         planCard.riseIn(5)
                     } else {
-                        FriendsView(showLogin: $showLogin).riseIn(2)
+                        FriendsView(showLogin: Binding(
+                            get: { activeSheet == .login },
+                            set: { if $0 { activeSheet = .login } })).riseIn(2)
                     }
                 }
                 .padding(.horizontal, DS.Spacing.page)
                 .padding(.top, 10)
                 .padding(.bottom, 36)
+                // alert 是 presentation，单独挂内层 VStack，
+                // 不与 ScrollView 的 fullScreenCover、NavigationStack 的 sheet 同层。
+                .alert("没同步上", isPresented: Binding(
+                    get: { viewModel.likeError != nil },
+                    set: { if !$0 { viewModel.likeError = nil } })) {
+                    Button("知道了", role: .cancel) { viewModel.likeError = nil }
+                } message: {
+                    Text(viewModel.likeError ?? "")
+                }
             }
             .background(DS.ColorToken.background)
             .toolbar(.hidden, for: .navigationBar)
@@ -166,16 +183,7 @@ struct HomeView: View {
                     }
                 }
             }
-            .sheet(isPresented: $showLogin) {
-                LoginView()
-                    .environmentObject(store)
-            }
-            .sheet(isPresented: $showStreak) {
-                StreakDetailView()
-                    .environmentObject(store)
-                    .presentationDetents([.fraction(0.78), .large])
-                    .presentationDragIndicator(.visible)
-            }
+            // ScrollView 层只挂这一个 presentation：通知/搜索全屏页面。
             .fullScreenCover(item: $activePage) { page in
                 NavigationStack {
                     Group {
@@ -225,12 +233,18 @@ struct HomeView: View {
                     viewModel.resetUserState()
                 }
             }
-            .alert("没同步上", isPresented: Binding(
-                get: { viewModel.likeError != nil },
-                set: { if !$0 { viewModel.likeError = nil } })) {
-                Button("知道了", role: .cancel) { viewModel.likeError = nil }
-            } message: {
-                Text(viewModel.likeError ?? "")
+        }
+        // NavigationStack 层只挂这一个 presentation：登录/连卜统一 sheet(item:)。
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .login:
+                LoginView()
+                    .environmentObject(store)
+            case .streak:
+                StreakDetailView()
+                    .environmentObject(store)
+                    .presentationDetents([.fraction(0.78), .large])
+                    .presentationDragIndicator(.visible)
             }
         }
     }
@@ -293,7 +307,7 @@ struct HomeView: View {
                     if !store.checkedInToday {
                         withAnimation(.spring(response: 0.4, dampingFraction: 0.7)) { store.checkIn() }
                     }
-                    showStreak = true
+                    activeSheet = .streak
                 } label: {
                     HStack(spacing: 3) {
                         Image(systemName: "bolt.fill")
@@ -315,7 +329,7 @@ struct HomeView: View {
             } else {
                 // 未登录右上不显示连卜闪电，显示登录按钮。
                 Button {
-                    showLogin = true
+                    activeSheet = .login
                 } label: {
                     Text("登录")
                         .font(.system(size: 14, weight: .semibold))
@@ -338,7 +352,7 @@ struct HomeView: View {
                 .accessibilityLabel("通知中心")
             } else {
                 Button {
-                    showLogin = true
+                    activeSheet = .login
                 } label: {
                     bellIcon
                 }
@@ -443,7 +457,7 @@ struct HomeView: View {
                         }
                     }
                 } else {
-                    showLogin = true
+                    activeSheet = .login
                 }
             } label: {
                 heroActionLabel(
