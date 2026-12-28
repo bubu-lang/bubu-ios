@@ -180,3 +180,66 @@ struct LoadingView: View {
     }
 }
 
+
+// MARK: - AI 数据授权（App Store 5.1.2(i)：第三方 AI 传输前显式同意）
+
+/// AI 解读授权状态：本地保存，设置页可撤回；撤回后所有 AI 入口重新弹窗、不发请求。
+enum AIConsent {
+    private static let key = "aiConsentGranted"
+    static var granted: Bool {
+        get { UserDefaults.standard.bool(forKey: key) }
+        set { UserDefaults.standard.set(newValue, forKey: key) }
+    }
+}
+
+/// 首次 AI 解读/解梦/合盘前弹窗。同意后执行 pending 动作；暂不使用则什么都不发。
+struct AIConsentAlert: ViewModifier {
+    @Binding var isPresented: Bool
+    var onAgree: () -> Void
+    func body(content: Content) -> some View {
+        content.alert("AI 解读数据授权", isPresented: $isPresented) {
+            Button("暂不使用", role: .cancel) {}
+            Button("同意并继续") {
+                AIConsent.granted = true
+                onAgree()
+            }
+        } message: {
+            Text("生成解读时，你的出生日期与时辰、出生地、提问或梦境内容会发送给第三方 AI 服务 DeepSeek，仅用于生成本次解读，不用于广告或训练。不同意也可以继续看排盘、读书和练功。之后可在「我的 → 设置 → AI 数据授权」随时撤回。")
+        }
+    }
+}
+
+extension View {
+    func aiConsentAlert(isPresented: Binding<Bool>,
+                        onAgree: @escaping () -> Void) -> some View {
+        modifier(AIConsentAlert(isPresented: isPresented, onAgree: onAgree))
+    }
+}
+
+/// 每条 AI 解读底部：AI 标识 + 举报不良输出（走现有反馈接口，后端人工处理）。
+struct AIDisclaimerFooter: View {
+    let text: String
+    @State private var reported = false
+    var body: some View {
+        HStack(spacing: 10) {
+            Text("内容由 AI 生成，仅供文化娱乐与自我反思参考")
+                .font(DS.FontToken.caption)
+                .foregroundStyle(DS.ColorToken.textSecondary)
+            Spacer()
+            Button(reported ? "已举报" : "举报不良输出") {
+                guard !reported else { return }
+                reported = true
+                Task {
+                    try? await APIClient.shared.submitFeedback(
+                        content: "【举报AI不良输出】" + String(text.prefix(500)),
+                        contact: nil)
+                }
+            }
+            .font(DS.FontToken.caption)
+            .foregroundStyle(DS.ColorToken.brandRed)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+            .disabled(reported)
+        }
+    }
+}
