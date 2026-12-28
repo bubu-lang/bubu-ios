@@ -12,8 +12,13 @@ final class DivinationViewModel: ObservableObject {
     @Published var isLoading = false
     @Published var errorMessage: String?
     @Published var backendChart: String?
+    @Published var backendChartItems: [(label: String, value: String)] = []
     @Published var backendInterpretation: String?
     @Published var backendCached = false
+    /// 道具结果（提交时传后端）：六爻爻值 / 选牌下标 / 报数。
+    @Published var coinValues: [Int] = []
+    @Published var pickedIndices: [Int] = []
+    @Published var toolNumbers: [Int] = []
 
     /// 提交后端：排盘（确定性计算）+ AI 解读。调用方已做登录门控（未登录弹登录、不执行）。
     func submitBackend(school: School, profile: BirthProfile) {
@@ -40,21 +45,39 @@ final class DivinationViewModel: ObservableObject {
             "question": question.trimmingCharacters(in: .whitespacesAndNewlines),
             "birth": birth,
         ]
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        var trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 测字只测一个字：输入框多打了也只取第一个。
+        if school.id == "cezi" { trimmedName = String(trimmedName.prefix(1)) }
         if !trimmedName.isEmpty { input["name"] = trimmedName }
         let trimmedDetail = detail.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedDetail.isEmpty { input["detail"] = trimmedDetail }
-        let coins = coinText
-            .split(whereSeparator: { !$0.isNumber })
-            .compactMap { Int($0) }
-            .filter { (6...9).contains($0) }
-        if coins.count == 6 { input["coinValues"] = coins }
+        // 六爻：摇铜钱道具优先，手动输入爻值兜底。
+        if coinValues.count == 6 {
+            input["coinValues"] = coinValues
+        } else {
+            let coins = coinText
+                .split(whereSeparator: { !$0.isNumber })
+                .compactMap { Int($0) }
+                .filter { (6...9).contains($0) }
+            if coins.count == 6 { input["coinValues"] = coins }
+        }
+        // 选牌/符文道具：用户亲手选的下标传后端排盘。
+        if ["tarot", "lenormand", "runes", "oracle"].contains(school.id),
+           !pickedIndices.isEmpty {
+            input["pickedIndices"] = pickedIndices
+        }
+        // 报数道具：梅花两个数、小六壬三个数。
+        if ["meihua", "xiaoliuren"].contains(school.id),
+           !toolNumbers.isEmpty {
+            input["numbers"] = toolNumbers
+        }
         if school.id == "tarot" { input["spread"] = "three" }
         Task { @MainActor in
             defer { isLoading = false }
             do {
                 let r = try await APIClient.shared.divination(school: school.id, input: input)
                 backendChart = r.chart.displayText
+                backendChartItems = r.chart.chartItems
                 backendInterpretation = r.interpretation
                 backendCached = r.cached
             } catch {
@@ -378,6 +401,42 @@ struct SchoolDetailView: View {
             .contains(school.id)
     }
 
+    /// 道具未完成时的按钮提示；完成（或表单流派）返回 nil。
+    private var toolHint: String? {
+        switch school.id {
+        case "liuyao":
+            let manual = viewModel.coinText
+                .split(whereSeparator: { !$0.isNumber })
+                .compactMap { Int($0) }
+                .filter { (6...9).contains($0) }
+            if viewModel.coinValues.count == 6 || manual.count == 6 {
+                return nil
+            }
+            return "先摇满六次铜钱（\(viewModel.coinValues.count)/6）"
+        case "tarot", "lenormand":
+            return viewModel.pickedIndices.count == 3
+                ? nil : "先洗牌选满三张（\(viewModel.pickedIndices.count)/3）"
+        case "oracle":
+            return viewModel.pickedIndices.count == 2
+                ? nil : "先洗牌选满两张（\(viewModel.pickedIndices.count)/2）"
+        case "runes":
+            return viewModel.pickedIndices.count == 3
+                ? nil : "先选三枚符文石（\(viewModel.pickedIndices.count)/3）"
+        case "meihua":
+            return viewModel.toolNumbers.count == 2
+                ? nil : "先报两个数（\(viewModel.toolNumbers.count)/2）"
+        case "xiaoliuren":
+            return viewModel.toolNumbers.count == 3
+                ? nil : "先报三个数（\(viewModel.toolNumbers.count)/3）"
+        case "cezi":
+            return viewModel.name
+                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "先写一个要测的字" : nil
+        default:
+            return nil
+        }
+    }
+
     @ViewBuilder
     private var schoolInputs: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -388,16 +447,58 @@ struct SchoolDetailView: View {
                 inputField("要看的名字", text: $viewModel.name)
             }
             if school.id == "cezi" {
-                inputField("随手写一个字", text: $viewModel.name)
+                CeziToolView(name: $viewModel.name)
             }
             if school.id == "fengshui" {
                 inputField("房屋坐向与户型，如：坐北朝南，两室一厅",
                            text: $viewModel.detail)
             }
+            // 道具流派：先动手（摇钱/选牌/报数），结果传后端排盘。
             if school.id == "liuyao" {
-                inputField("手动摇卦爻值（选填，6 个 6-9，如 7 8 7 9 8 7）",
-                           text: $viewModel.coinText)
-                    .keyboardType(.numbersAndPunctuation)
+                CoinToolView(values: $viewModel.coinValues)
+                DisclosureGroup {
+                    inputField("手动爻值（6 个 6-9，如 7 8 7 9 8 7）",
+                               text: $viewModel.coinText)
+                        .keyboardType(.numbersAndPunctuation)
+                        .padding(.top, 8)
+                } label: {
+                    Text("已有卦象？手动输入爻值")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(DS.ColorToken.textPrimary)
+                }
+                .tint(DS.ColorToken.textPrimary)
+                .dsCard()
+            }
+            if school.id == "tarot" {
+                CardPickToolView(total: 78, pickCount: 3, kindName: "塔罗牌",
+                                 positions: ["过去", "现在", "未来"],
+                                 accent: Color(red: 0.20, green: 0.18, blue: 0.45),
+                                 picked: $viewModel.pickedIndices)
+            }
+            if school.id == "lenormand" {
+                CardPickToolView(total: 36, pickCount: 3, kindName: "雷诺曼牌",
+                                 positions: ["过去", "现在", "未来"],
+                                 accent: Color(red: 0.10, green: 0.42, blue: 0.42),
+                                 picked: $viewModel.pickedIndices)
+            }
+            if school.id == "oracle" {
+                CardPickToolView(total: 36, pickCount: 2, kindName: "神谕卡",
+                                 positions: ["指引", "行动"],
+                                 accent: Color(red: 0.42, green: 0.22, blue: 0.48),
+                                 picked: $viewModel.pickedIndices)
+            }
+            if school.id == "runes" {
+                RuneToolView(picked: $viewModel.pickedIndices)
+            }
+            if school.id == "meihua" {
+                NumberToolView(labels: ["第一个数", "第二个数"],
+                               hint: "心里想着要问的事，随口报两个数，凭第一感觉。",
+                               numbers: $viewModel.toolNumbers)
+            }
+            if school.id == "xiaoliuren" {
+                NumberToolView(labels: ["第一个数", "第二个数", "第三个数"],
+                               hint: "随手报三个数，或点按计数；传统也可用农历月、日、时数。",
+                               numbers: $viewModel.toolNumbers)
             }
             if school.id == "hepan" {
                 NavigationLink {
@@ -454,6 +555,12 @@ struct SchoolDetailView: View {
             }
             if school.id != "hepan" {
             Button {
+                // 道具没完成先提示完成道具（道具可先玩，不查登录）；
+                // 完成后再走登录门控与 AI 授权，与原流程一致。
+                if let hint = toolHint {
+                    viewModel.errorMessage = hint
+                    return
+                }
                 guard store.isLoggedIn else {
                     showLogin = true
                     return
@@ -474,7 +581,8 @@ struct SchoolDetailView: View {
                     if viewModel.isLoading {
                         ProgressView().tint(DS.ColorToken.onAccent)
                     }
-                    Text(viewModel.isLoading ? "排盘中…" : "卜一下 · 后端排盘解读")
+                    Text(viewModel.isLoading ? "排盘中…"
+                         : (toolHint ?? "卜一下 · 后端排盘解读"))
                         .font(.system(size: 15, weight: .semibold))
                 }
                 .frame(maxWidth: .infinity)
@@ -487,28 +595,25 @@ struct SchoolDetailView: View {
             .accessibilityLabel("提交后端排盘解读")
             }
 
-            if let chart = viewModel.backendChart {
+            if !viewModel.backendChartItems.isEmpty {
+                ChartCardView(title: "盘面 · 后端排盘",
+                              items: viewModel.backendChartItems)
+            } else if let chart = viewModel.backendChart {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("盘面 · 后端排盘")
                         .font(DS.FontToken.sub)
                         .foregroundStyle(DS.ColorToken.textSecondary)
-                    Text(chart)
-                        .font(.system(size: 14, design: .monospaced))
-                        .fixedSize(horizontal: false, vertical: true)
+                    AITextView(text: chart)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .dsCard()
-                .accessibilityElement(children: .combine)
             }
             if let text = viewModel.backendInterpretation {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(viewModel.backendCached ? "解读 · 同盘复用" : "解读")
                         .font(DS.FontToken.sub)
                         .foregroundStyle(DS.ColorToken.textSecondary)
-                    Text(text)
-                        .font(DS.FontToken.body)
-                        .lineSpacing(5)
-                        .fixedSize(horizontal: false, vertical: true)
+                    AITextView(text: text)
                     AIDisclaimerFooter(text: text)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -544,7 +649,9 @@ struct SchoolDetailView: View {
     private var resultText: String {
         ["【卜卜·\(school.name)】",
          viewModel.backendChart.map { "盘面：\n\($0)" },
-         viewModel.backendInterpretation.map { "解读：\n\($0)" }]
+         viewModel.backendInterpretation.map {
+             "解读：\n\(AIMarkdown.plainText($0))"
+         }]
             .compactMap { $0 }
             .joined(separator: "\n\n")
     }
@@ -1038,6 +1145,7 @@ struct CompatibilityView: View {
     }
     @State private var loading = false
     @State private var chart: String?
+    @State private var chartItems: [(label: String, value: String)] = []
     @State private var interpretation: String?
     @State private var error: String?
     @State private var showLogin = false
@@ -1069,20 +1177,20 @@ struct CompatibilityView: View {
                     }.buttonStyle(PressableStyle()).disabled(loading)
                 }.dsCard().riseIn(0)
                 if let error { Text(error).foregroundStyle(.red).font(DS.FontToken.sub) }
-                if let chart {
+                if !chartItems.isEmpty {
+                    ChartCardView(title: "盘面 · 后端排盘", items: chartItems)
+                } else if let chart {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("盘面 · 后端排盘").font(DS.FontToken.sub)
                             .foregroundStyle(DS.ColorToken.textSecondary)
-                        Text(chart).font(.system(size: 14, design: .monospaced))
-                            .fixedSize(horizontal: false, vertical: true)
+                        AITextView(text: chart)
                     }.frame(maxWidth: .infinity, alignment: .leading).dsCard()
                 }
                 if let interpretation {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("解读").font(DS.FontToken.sub)
                             .foregroundStyle(DS.ColorToken.textSecondary)
-                        Text(interpretation).font(DS.FontToken.body).lineSpacing(5)
-                            .fixedSize(horizontal: false, vertical: true)
+                        AITextView(text: interpretation)
                         AIDisclaimerFooter(text: interpretation)
                     }.frame(maxWidth: .infinity, alignment: .leading).dsCard()
                 }
@@ -1129,7 +1237,9 @@ struct CompatibilityView: View {
             defer { loading = false }
             do {
                 let r = try await APIClient.shared.divination(school: "hepan", input: input)
-                chart = r.chart.displayText; interpretation = r.interpretation
+                chart = r.chart.displayText
+                chartItems = r.chart.chartItems
+                interpretation = r.interpretation
             } catch {
                 self.error = (error as? LocalizedError)?.errorDescription ?? "出了点问题，再试一次。"
             }
@@ -1351,8 +1461,7 @@ struct DreamView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("解读").font(DS.FontToken.sub)
                             .foregroundStyle(DS.ColorToken.textSecondary)
-                        Text(result).font(DS.FontToken.body).lineSpacing(5)
-                            .fixedSize(horizontal: false, vertical: true)
+                        AITextView(text: result)
                         AIDisclaimerFooter(text: result)
                     }.frame(maxWidth: .infinity, alignment: .leading).dsCard().riseIn(1)
                 }
@@ -1576,5 +1685,863 @@ struct LuckView: View {
                 bubbles.removeAll { $0.id == bubble.id }
             }
         }
+    }
+}
+
+
+// MARK: - 道具：六爻摇铜钱（自绘铜钱，真随机，结果传后端）
+
+struct CoinToolView: View {
+    @Binding var values: [Int]
+    /// true = 字面，false = 背面。
+    @State private var faces: [Bool] = [true, true, true]
+    @State private var flipping = false
+    @State private var flipAngle: Double = 0
+
+    private let yaoNames = ["初爻", "二爻", "三爻", "四爻", "五爻", "上爻"]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("摇铜钱").font(DS.FontToken.title)
+                Spacer()
+                Text(values.count == 6 ? "六爻已成" : "已摇 \(values.count)/6")
+                    .font(DS.FontToken.sub)
+                    .foregroundStyle(DS.ColorToken.textSecondary)
+            }
+            Text("心里想着要问的事，摇六次，每次成一爻，自下而上。")
+                .font(DS.FontToken.sub)
+                .foregroundStyle(DS.ColorToken.textSecondary)
+            HStack(spacing: 18) {
+                ForEach(0..<3, id: \.self) { index in
+                    CoinView(faceUp: faces[index])
+                        .rotation3DEffect(.degrees(flipAngle),
+                                          axis: (x: 1, y: 0, z: 0))
+                        .animation(.easeInOut(duration: 0.45)
+                            .delay(Double(index) * 0.07), value: flipAngle)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+            VStack(spacing: 7) {
+                ForEach(Array((0..<6).reversed()), id: \.self) { index in
+                    yaoRow(index)
+                }
+            }
+            HStack(spacing: 12) {
+                Button { roll() } label: {
+                    Text(values.count == 6 ? "已摇满六次"
+                         : (flipping ? "铜钱翻着…" : "摇一次"))
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 48)
+                        .background(Color.primary, in: Capsule())
+                        .foregroundStyle(DS.ColorToken.onAccent)
+                        .opacity(values.count == 6 || flipping ? 0.45 : 1)
+                }
+                .buttonStyle(PressableStyle())
+                .disabled(values.count == 6 || flipping)
+                .accessibilityLabel("摇一次铜钱")
+                Button {
+                    withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
+                        values = []
+                    }
+                } label: {
+                    Text("重摇")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(width: 84, height: 48)
+                        .background(DS.ColorToken.card, in: Capsule())
+                        .overlay(Capsule()
+                            .stroke(DS.ColorToken.separator, lineWidth: 1))
+                        .foregroundStyle(DS.ColorToken.textPrimary)
+                }
+                .buttonStyle(PressableStyle())
+                .disabled(values.isEmpty || flipping)
+                .accessibilityLabel("清空重摇")
+            }
+            if values.count == 6 {
+                Text("六爻已成，点下方「卜一下」看卦。")
+                    .font(DS.FontToken.sub)
+                    .foregroundStyle(DS.ColorToken.textSecondary)
+            }
+        }
+        .dsCard()
+    }
+
+    private func roll() {
+        guard values.count < 6, !flipping else { return }
+        flipping = true
+        let newFaces = (0..<3).map { _ in Bool.random() }
+        flipAngle += 180
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            faces = newFaces
+            flipAngle += 180
+            try? await Task.sleep(nanoseconds: 550_000_000)
+            // 背为阳：三背老阳 9、两背少阴 8、一背少阳 7、三字老阴 6。
+            let backs = newFaces.filter { !$0 }.count
+            var next = values
+            if next.count < 6 { next.append(6 + backs) }
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
+                values = next
+            }
+            flipping = false
+        }
+    }
+
+    private func yaoRow(_ index: Int) -> some View {
+        let value: Int? = index < values.count ? values[index] : nil
+        return HStack(spacing: 12) {
+            Text(yaoNames[index])
+                .font(DS.FontToken.caption)
+                .foregroundStyle(DS.ColorToken.textSecondary)
+                .frame(width: 32, alignment: .leading)
+            yaoLine(value: value)
+            Spacer()
+            Text(yaoMark(value))
+                .font(DS.FontToken.caption)
+                .foregroundStyle(value == 6 || value == 9
+                                 ? DS.ColorToken.brandRed
+                                 : DS.ColorToken.textSecondary)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(yaoNames[index]) \(yaoMark(value))")
+    }
+
+    @ViewBuilder
+    private func yaoLine(value: Int?) -> some View {
+        if let value {
+            if value == 7 || value == 9 {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(Color.primary)
+                    .frame(width: 120, height: 8)
+            } else {
+                HStack(spacing: 12) {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(Color.primary)
+                        .frame(width: 54, height: 8)
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(Color.primary)
+                        .frame(width: 54, height: 8)
+                }
+            }
+        } else {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(Color.primary.opacity(0.10))
+                .frame(width: 120, height: 8)
+        }
+    }
+
+    private func yaoMark(_ value: Int?) -> String {
+        switch value {
+        case 9: return "○ 老阳"
+        case 6: return "× 老阴"
+        case 7: return "少阳"
+        case 8: return "少阴"
+        default: return "待摇"
+        }
+    }
+}
+
+/// 自绘铜钱：圆形方孔，字面「卜天卜地」、背面月纹，不用任何现成图。
+struct CoinView: View {
+    let faceUp: Bool
+
+    private let dark = Color(red: 0.45, green: 0.32, blue: 0.10)
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(LinearGradient(
+                    colors: [Color(red: 0.92, green: 0.76, blue: 0.42),
+                             Color(red: 0.78, green: 0.58, blue: 0.26)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing))
+            Circle().stroke(Color(red: 0.62, green: 0.45, blue: 0.18),
+                            lineWidth: 2)
+            Circle().stroke(Color(red: 0.62, green: 0.45, blue: 0.18)
+                .opacity(0.55), lineWidth: 1)
+                .padding(6)
+            if faceUp {
+                VStack(spacing: 26) {
+                    coinChar("卜")
+                    coinChar("卜")
+                }
+                HStack(spacing: 34) {
+                    coinChar("天")
+                    coinChar("地")
+                }
+            } else {
+                Image(systemName: "moon.fill")
+                    .font(.system(size: 15))
+                    .foregroundStyle(dark)
+                    .offset(y: -21)
+                Circle().fill(dark).frame(width: 5, height: 5)
+                    .offset(x: -23)
+                Circle().fill(dark).frame(width: 5, height: 5)
+                    .offset(x: 23)
+                Circle().fill(dark).frame(width: 5, height: 5)
+                    .offset(y: 23)
+            }
+            RoundedRectangle(cornerRadius: 2)
+                .fill(DS.ColorToken.card)
+                .frame(width: 18, height: 18)
+                .overlay(RoundedRectangle(cornerRadius: 2)
+                    .stroke(dark, lineWidth: 1.5))
+        }
+        .frame(width: 76, height: 76)
+        .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
+        .accessibilityLabel(faceUp ? "铜钱字面" : "铜钱背面")
+    }
+
+    private func coinChar(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 15, weight: .bold, design: .serif))
+            .foregroundStyle(dark)
+    }
+}
+
+
+// MARK: - 道具：洗牌选牌（塔罗 / 雷诺曼 / 神谕卡，自绘牌背）
+
+/// 洗牌动画 -> 牌背阵（塔罗 78 张横滑叠扇，36 张网格）-> 点选指定张数
+/// -> 翻出占位牌面（真实牌名以结果盘面为准，前端不编牌名）。
+/// picked 是用户亲手选的牌下标（0..<total），提交传后端 pickedIndices。
+struct CardPickToolView: View {
+    let total: Int
+    let pickCount: Int
+    let kindName: String
+    let positions: [String]
+    let accent: Color
+    @Binding var picked: [Int]
+    /// 洗牌后的牌序：阵上第 cell 张对应牌下标 order[cell]。
+    @State private var order: [Int]
+    @State private var shuffled: Bool
+    @State private var shuffling = false
+    @State private var shufflePhase = 0
+    @State private var revealed: Bool
+
+    init(total: Int, pickCount: Int, kindName: String,
+         positions: [String], accent: Color, picked: Binding<[Int]>) {
+        self.total = total
+        self.pickCount = pickCount
+        self.kindName = kindName
+        self.positions = positions
+        self.accent = accent
+        _picked = picked
+        _order = State(initialValue: Array(0..<total))
+        _shuffled = State(initialValue: !picked.wrappedValue.isEmpty)
+        _revealed = State(initialValue: picked.wrappedValue.count >= pickCount)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("洗牌选牌").font(DS.FontToken.title)
+                Spacer()
+                Text("已选 \(picked.count)/\(pickCount)")
+                    .font(DS.FontToken.sub)
+                    .foregroundStyle(DS.ColorToken.textSecondary)
+            }
+            Text(hintText)
+                .font(DS.FontToken.sub)
+                .foregroundStyle(DS.ColorToken.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if shuffled {
+                slotsRow
+                cardField
+                HStack(spacing: 12) {
+                    toolButton("重新洗牌") {
+                        withAnimation(.spring(response: 0.4,
+                                              dampingFraction: 0.85)) {
+                            shuffled = false
+                        }
+                        shuffle()
+                    }
+                    toolButton("重选") {
+                        withAnimation(.spring(response: 0.4,
+                                              dampingFraction: 0.85)) {
+                            picked = []
+                            revealed = false
+                        }
+                    }
+                }
+            } else {
+                deckView
+                Button { shuffle() } label: {
+                    Text(shuffling ? "洗牌中…" : "洗牌")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 48)
+                        .background(Color.primary, in: Capsule())
+                        .foregroundStyle(DS.ColorToken.onAccent)
+                        .opacity(shuffling ? 0.45 : 1)
+                }
+                .buttonStyle(PressableStyle())
+                .disabled(shuffling)
+                .accessibilityLabel("洗牌")
+            }
+        }
+        .dsCard()
+    }
+
+    private var hintText: String {
+        if !shuffled {
+            return "心里想着要问的事，先洗牌，再凭感觉抽\(pickCount)张\(kindName)。"
+        }
+        if revealed {
+            return "牌已翻开，真实牌面见下方盘面。点「卜一下」看解读。"
+        }
+        if picked.count == pickCount {
+            return "选好了，正在翻牌…"
+        }
+        return total > 40
+            ? "横滑牌扇，凭感觉点选\(pickCount)张（已选 \(picked.count)/\(pickCount)），再点一次可取消。"
+            : "凭感觉点选\(pickCount)张（已选 \(picked.count)/\(pickCount)），再点一次可取消。"
+    }
+
+    /// 洗牌前的牌堆：三张牌背错开，洗牌时抖动散开。
+    private var deckView: some View {
+        ZStack {
+            ForEach(0..<3, id: \.self) { index in
+                CardBackView(accent: accent)
+                    .frame(width: 74, height: 110)
+                    .rotationEffect(.degrees(deckRotation(index)))
+                    .offset(x: deckOffset(index), y: shuffling ? -4 : 0)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 132)
+        .accessibilityHidden(true)
+    }
+
+    private func deckRotation(_ index: Int) -> Double {
+        let base = [-10.0, 0.0, 10.0][index]
+        guard shuffling else { return base }
+        return base + ((shufflePhase + index) % 2 == 0 ? -9 : 9)
+    }
+
+    private func deckOffset(_ index: Int) -> CGFloat {
+        let bases: [CGFloat] = [-26, 0, 26]
+        let base = bases[index]
+        guard shuffling else { return base }
+        return base + ((shufflePhase + index) % 2 == 0 ? -14 : 14)
+    }
+
+    /// 已选牌位：选满后翻出占位牌面 + 位置名。
+    private var slotsRow: some View {
+        HStack(spacing: 14) {
+            ForEach(0..<pickCount, id: \.self) { index in
+                VStack(spacing: 6) {
+                    slotCard(index)
+                        .frame(width: 68, height: 102)
+                        .rotation3DEffect(
+                            .degrees(revealed && index < picked.count
+                                     ? 360 : 0),
+                            axis: (x: 0, y: 1, z: 0))
+                        .animation(.easeInOut(duration: 0.6)
+                            .delay(Double(index) * 0.15), value: revealed)
+                    Text(index < positions.count ? positions[index] : "")
+                        .font(DS.FontToken.caption)
+                        .foregroundStyle(DS.ColorToken.textSecondary)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    @ViewBuilder
+    private func slotCard(_ index: Int) -> some View {
+        if index < picked.count {
+            if revealed {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(LinearGradient(
+                            colors: [accent.opacity(0.16),
+                                     DS.ColorToken.card],
+                            startPoint: .top, endPoint: .bottom))
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(accent.opacity(0.5), lineWidth: 1)
+                    VStack(spacing: 6) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 24))
+                            .foregroundStyle(accent)
+                        Text("牌面见盘面")
+                            .font(.system(size: 10))
+                            .foregroundStyle(DS.ColorToken.textSecondary)
+                    }
+                }
+            } else {
+                CardBackView(accent: accent, selected: true)
+            }
+        } else {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(DS.ColorToken.separator,
+                        style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+                .overlay(
+                    Text("\(index + 1)")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(DS.ColorToken.textSecondary))
+        }
+    }
+
+    /// 牌阵：78 张横滑叠扇（选中上浮），36 张网格。
+    @ViewBuilder
+    private var cardField: some View {
+        if total > 40 {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: -30) {
+                    ForEach(0..<total, id: \.self) { cell in
+                        cardCell(deckIndex: order[cell])
+                            .frame(width: 56, height: 84)
+                            .offset(y: picked.contains(order[cell]) ? -12 : 0)
+                            .zIndex(picked.contains(order[cell])
+                                    ? 100 : Double(cell))
+                    }
+                }
+                .padding(.horizontal, 4)
+                .padding(.top, 18)
+                .padding(.bottom, 6)
+            }
+        } else {
+            LazyVGrid(columns: Array(
+                repeating: GridItem(.flexible(), spacing: 8), count: 6),
+                      spacing: 8) {
+                ForEach(0..<total, id: \.self) { cell in
+                    cardCell(deckIndex: order[cell])
+                        .frame(height: 68)
+                        .offset(y: picked.contains(order[cell]) ? -5 : 0)
+                }
+            }
+            .padding(.top, 4)
+        }
+    }
+
+    private func cardCell(deckIndex: Int) -> some View {
+        let pickOrder = picked.firstIndex(of: deckIndex)
+        return Button {
+            toggle(deckIndex: deckIndex)
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                CardBackView(accent: accent, selected: pickOrder != nil)
+                if let pickOrder {
+                    Text("\(pickOrder + 1)")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 20, height: 20)
+                        .background(DS.ColorToken.brandRed, in: Circle())
+                        .offset(x: 6, y: -6)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(pickOrder != nil
+                            ? "第\(pickOrder! + 1)张已选牌，再点取消"
+                            : "一张牌背，点选")
+    }
+
+    private func toolButton(_ title: String,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 14, weight: .semibold))
+                .frame(maxWidth: .infinity)
+                .frame(height: 44)
+                .background(DS.ColorToken.card, in: Capsule())
+                .overlay(Capsule().stroke(DS.ColorToken.separator,
+                                          lineWidth: 1))
+                .foregroundStyle(DS.ColorToken.textPrimary)
+        }
+        .buttonStyle(PressableStyle())
+        .disabled(shuffling)
+    }
+
+    private func shuffle() {
+        guard !shuffling else { return }
+        shuffling = true
+        revealed = false
+        picked = []
+        Task { @MainActor in
+            for _ in 0..<7 {
+                withAnimation(.spring(response: 0.22,
+                                      dampingFraction: 0.55)) {
+                    shufflePhase += 1
+                }
+                try? await Task.sleep(nanoseconds: 130_000_000)
+            }
+            order = Array(0..<total).shuffled()
+            withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) {
+                shuffled = true
+            }
+            shuffling = false
+        }
+    }
+
+    private func toggle(deckIndex: Int) {
+        guard !revealed else { return }
+        var next = picked
+        if let position = next.firstIndex(of: deckIndex) {
+            next.remove(at: position)
+        } else if next.count < pickCount {
+            next.append(deckIndex)
+        } else {
+            return
+        }
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) {
+            picked = next
+        }
+        if next.count == pickCount {
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                // 期间用户改选了就不翻。
+                if picked.count == pickCount {
+                    withAnimation(.easeInOut(duration: 0.6)) {
+                        revealed = true
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 自绘牌背：渐变底 + 内框 + 「卜」字，不用任何现成牌面图。
+struct CardBackView: View {
+    let accent: Color
+    var selected: Bool = false
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(LinearGradient(colors: [accent, accent.opacity(0.72)],
+                                     startPoint: .topLeading,
+                                     endPoint: .bottomTrailing))
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke(Color.white.opacity(0.55), lineWidth: 1)
+                .padding(4)
+            Text("卜")
+                .font(.system(size: 17, weight: .bold, design: .serif))
+                .foregroundStyle(.white.opacity(0.9))
+        }
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .stroke(DS.ColorToken.brandRed,
+                    lineWidth: selected ? 2.5 : 0))
+        .shadow(color: .black.opacity(0.10), radius: 3, y: 2)
+    }
+}
+
+
+// MARK: - 道具：卢恩符文石（自绘石形 + 符文字符）
+
+struct RuneToolView: View {
+    @Binding var picked: [Int]
+
+    /// 老弗萨克 24 符文，下标即传后端的 pickedIndices。
+    private let runes = ["ᚠ", "ᚢ", "ᚦ", "ᚨ", "ᚱ", "ᚲ", "ᚷ", "ᚹ",
+                         "ᚺ", "ᚾ", "ᛁ", "ᛃ", "ᛇ", "ᛈ", "ᛉ", "ᛊ",
+                         "ᛏ", "ᛒ", "ᛖ", "ᛗ", "ᛚ", "ᛜ", "ᛞ", "ᛟ"]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("选符文石").font(DS.FontToken.title)
+                Spacer()
+                Text("已选 \(picked.count)/3")
+                    .font(DS.FontToken.sub)
+                    .foregroundStyle(DS.ColorToken.textSecondary)
+            }
+            Text("心里想着要问的事，凭感觉点选三枚符文石，再点一次可取消。")
+                .font(DS.FontToken.sub)
+                .foregroundStyle(DS.ColorToken.textSecondary)
+            LazyVGrid(columns: Array(
+                repeating: GridItem(.flexible(), spacing: 10), count: 6),
+                      spacing: 10) {
+                ForEach(0..<runes.count, id: \.self) { index in
+                    runeStone(index)
+                }
+            }
+            .padding(.top, 2)
+            if !picked.isEmpty {
+                Button {
+                    withAnimation(.spring(response: 0.4,
+                                          dampingFraction: 0.85)) {
+                        picked = []
+                    }
+                } label: {
+                    Text("重选")
+                        .font(.system(size: 14, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(DS.ColorToken.card, in: Capsule())
+                        .overlay(Capsule()
+                            .stroke(DS.ColorToken.separator, lineWidth: 1))
+                        .foregroundStyle(DS.ColorToken.textPrimary)
+                }
+                .buttonStyle(PressableStyle())
+            }
+            if picked.count == 3 {
+                Text("三枚已选好，点下方「卜一下」看解读。")
+                    .font(DS.FontToken.sub)
+                    .foregroundStyle(DS.ColorToken.textSecondary)
+            }
+        }
+        .dsCard()
+    }
+
+    private func runeStone(_ index: Int) -> some View {
+        let pickOrder = picked.firstIndex(of: index)
+        let selected = pickOrder != nil
+        return Button {
+            toggle(index)
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(LinearGradient(
+                            colors: [Color(red: 0.62, green: 0.60, blue: 0.58),
+                                     Color(red: 0.42, green: 0.41, blue: 0.40)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing))
+                        .rotationEffect(.degrees(
+                            Double((index % 5) - 2) * 2.5))
+                    Text(runes[index])
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(selected
+                                         ? Color(red: 1.0, green: 0.85, blue: 0.45)
+                                         : .white.opacity(0.92))
+                }
+                .frame(height: 54)
+                .overlay(RoundedRectangle(cornerRadius: 16,
+                                          style: .continuous)
+                    .stroke(DS.ColorToken.brandRed,
+                            lineWidth: selected ? 2.5 : 0))
+                .shadow(color: .black.opacity(0.12), radius: 3, y: 2)
+                if let pickOrder {
+                    Text("\(pickOrder + 1)")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 20, height: 20)
+                        .background(DS.ColorToken.brandRed, in: Circle())
+                        .offset(x: 6, y: -6)
+                }
+            }
+            .offset(y: selected ? -5 : 0)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(selected
+                            ? "第\(pickOrder! + 1)枚已选符文石，再点取消"
+                            : "一枚符文石，点选")
+    }
+
+    private func toggle(_ index: Int) {
+        var next = picked
+        if let position = next.firstIndex(of: index) {
+            next.remove(at: position)
+        } else if next.count < 3 {
+            next.append(index)
+        } else {
+            return
+        }
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) {
+            picked = next
+        }
+    }
+}
+
+// MARK: - 道具：测字手写画布
+
+/// 米字格手写 + 大字输入。手写不做识别（不假识别），以输入的字为准提交。
+struct CeziToolView: View {
+    @Binding var name: String
+    @State private var strokes: [[CGPoint]] = []
+    @State private var current: [CGPoint] = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("写一个字").font(DS.FontToken.title)
+                Spacer()
+                Button("清空画布") {
+                    strokes = []
+                    current = []
+                }
+                .font(DS.FontToken.sub)
+                .foregroundStyle(DS.ColorToken.textSecondary)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+                .disabled(strokes.isEmpty && current.isEmpty)
+            }
+            canvas
+            TextField("在这里输入这个字", text: $name)
+                .font(.system(size: 30, weight: .semibold, design: .serif))
+                .multilineTextAlignment(.center)
+                .frame(height: 64)
+                .background(Color.primary.opacity(0.04),
+                            in: RoundedRectangle(cornerRadius: DS.Radius.small,
+                                                 style: .continuous))
+                .submitLabel(.done)
+                .accessibilityLabel("输入要测的字")
+            Text("在框里随手写，再把这个字输入下面——手写不做识别，以输入为准。")
+                .font(DS.FontToken.caption)
+                .foregroundStyle(DS.ColorToken.textSecondary)
+        }
+        .dsCard()
+    }
+
+    private var canvas: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: DS.Radius.small,
+                             style: .continuous)
+                .fill(Color.primary.opacity(0.03))
+            GeometryReader { geo in
+                Path { path in
+                    let w = geo.size.width
+                    let h = geo.size.height
+                    path.move(to: CGPoint(x: w / 2, y: 0))
+                    path.addLine(to: CGPoint(x: w / 2, y: h))
+                    path.move(to: CGPoint(x: 0, y: h / 2))
+                    path.addLine(to: CGPoint(x: w, y: h / 2))
+                    path.move(to: CGPoint(x: 0, y: 0))
+                    path.addLine(to: CGPoint(x: w, y: h))
+                    path.move(to: CGPoint(x: w, y: 0))
+                    path.addLine(to: CGPoint(x: 0, y: h))
+                }
+                .stroke(Color.primary.opacity(0.12),
+                        style: StrokeStyle(lineWidth: 1, dash: [5, 5]))
+            }
+            ForEach(Array(strokes.enumerated()), id: \.offset) { _, stroke in
+                strokePath(stroke)
+            }
+            strokePath(current)
+        }
+        .frame(height: 230)
+        .clipShape(RoundedRectangle(cornerRadius: DS.Radius.small,
+                                    style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: DS.Radius.small,
+                                  style: .continuous)
+            .stroke(DS.ColorToken.separator, lineWidth: 1))
+        // 高优先级手势：在画布上写字不带动页面滚动。
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    current.append(value.location)
+                }
+                .onEnded { _ in
+                    if !current.isEmpty {
+                        strokes.append(current)
+                        current = []
+                    }
+                })
+        .accessibilityLabel("手写画布，在这里写要测的字")
+    }
+
+    private func strokePath(_ points: [CGPoint]) -> some View {
+        Path { path in
+            guard let first = points.first else { return }
+            path.move(to: first)
+            if points.count == 1 {
+                path.addLine(to: CGPoint(x: first.x + 0.1, y: first.y + 0.1))
+            }
+            for point in points.dropFirst() {
+                path.addLine(to: point)
+            }
+        }
+        .stroke(Color.primary,
+                style: StrokeStyle(lineWidth: 5, lineCap: .round,
+                                   lineJoin: .round))
+    }
+}
+
+// MARK: - 道具：报数（梅花两个数 / 小六壬三个数）
+
+/// 数字输入 + 点按计数器，结果传后端 numbers。
+struct NumberToolView: View {
+    let labels: [String]
+    let hint: String
+    @Binding var numbers: [Int]
+    @State private var texts: [String]
+
+    init(labels: [String], hint: String, numbers: Binding<[Int]>) {
+        self.labels = labels
+        self.hint = hint
+        _numbers = numbers
+        var initial = numbers.wrappedValue.map(String.init)
+        while initial.count < labels.count { initial.append("") }
+        _texts = State(initialValue: Array(initial.prefix(labels.count)))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("报数").font(DS.FontToken.title)
+                Spacer()
+                Text("已报 \(min(numbers.count, labels.count))/\(labels.count)")
+                    .font(DS.FontToken.sub)
+                    .foregroundStyle(DS.ColorToken.textSecondary)
+            }
+            Text(hint)
+                .font(DS.FontToken.sub)
+                .foregroundStyle(DS.ColorToken.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(Array(labels.enumerated()), id: \.offset) { index, label in
+                HStack(spacing: 12) {
+                    Text(label)
+                        .font(DS.FontToken.body)
+                        .frame(width: 76, alignment: .leading)
+                    counterButton("minus", label: "\(label)减一") {
+                        adjust(index, by: -1)
+                    }
+                    TextField("数字", text: textBinding(index))
+                        .keyboardType(.numberPad)
+                        .multilineTextAlignment(.center)
+                        .font(.system(size: 20, weight: .semibold))
+                        .frame(height: 48)
+                        .background(Color.primary.opacity(0.04),
+                                    in: RoundedRectangle(
+                                        cornerRadius: DS.Radius.small,
+                                        style: .continuous))
+                        .accessibilityLabel(label)
+                    counterButton("plus", label: "\(label)加一") {
+                        adjust(index, by: 1)
+                    }
+                }
+            }
+            Text("点 + − 一下一下数，或直接输入数字。")
+                .font(DS.FontToken.caption)
+                .foregroundStyle(DS.ColorToken.textSecondary)
+        }
+        .dsCard()
+    }
+
+    private func counterButton(_ icon: String, label: String,
+                               action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .semibold))
+                .frame(width: 44, height: 44)
+                .background(Color.primary.opacity(0.05), in: Circle())
+                .foregroundStyle(DS.ColorToken.textPrimary)
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityLabel(label)
+    }
+
+    private func textBinding(_ index: Int) -> Binding<String> {
+        Binding(get: { texts[index] },
+                set: { newValue in
+                    texts[index] = String(
+                        newValue.filter { $0.isNumber }.prefix(6))
+                    sync()
+                })
+    }
+
+    private func adjust(_ index: Int, by delta: Int) {
+        let current = Int(texts[index]) ?? 0
+        let next = max(current + delta, 0)
+        texts[index] = next == 0 ? "" : String(next)
+        sync()
+    }
+
+    /// 只把填好的正整数同步出去；没填满时提交按钮会提示先报满。
+    private func sync() {
+        numbers = texts.compactMap { Int($0) }.filter { $0 > 0 }
     }
 }
