@@ -420,6 +420,7 @@ extension ReadingView {
                 .scaledToFill()
                 .frame(width: 86, height: 86)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .contentShape(Rectangle())
         }
         .dsCard()
     }
