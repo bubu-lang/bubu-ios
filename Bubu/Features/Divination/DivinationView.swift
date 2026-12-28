@@ -305,6 +305,7 @@ struct SchoolDetailView: View {
     @EnvironmentObject private var store: BubuStore
     @StateObject private var viewModel = DivinationViewModel()
     @State private var showLogin = false
+    @State private var showAIConsent = false
     /// 生日草稿：未登录时只存在本页状态里，不写 store 不落盘；
     /// 登录后编辑才同步回生日档案（store.profile）。
     @State private var draftProfile = BirthProfile()
@@ -352,6 +353,9 @@ struct SchoolDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showLogin) {
             LoginView().environmentObject(store)
+        }
+        .aiConsentAlert(isPresented: $showAIConsent) {
+            viewModel.submitBackend(school: school, profile: draftProfile)
         }
         .onChange(of: store.isLoggedIn) { _, loggedIn in
             if loggedIn {
@@ -460,7 +464,11 @@ struct SchoolDetailView: View {
                         ? "先写一个要测的字。" : "先填要看的名字。"
                     return
                 }
-                viewModel.submitBackend(school: school, profile: draftProfile)
+                if AIConsent.granted {
+                    viewModel.submitBackend(school: school, profile: draftProfile)
+                } else {
+                    showAIConsent = true
+                }
             } label: {
                 HStack(spacing: 8) {
                     if viewModel.isLoading {
@@ -501,10 +509,10 @@ struct SchoolDetailView: View {
                         .font(DS.FontToken.body)
                         .lineSpacing(5)
                         .fixedSize(horizontal: false, vertical: true)
+                    AIDisclaimerFooter(text: text)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .dsCard()
-                .accessibilityElement(children: .combine)
             }
             if viewModel.backendChart != nil || viewModel.backendInterpretation != nil {
                 HStack(spacing: 12) {
@@ -1033,6 +1041,7 @@ struct CompatibilityView: View {
     @State private var interpretation: String?
     @State private var error: String?
     @State private var showLogin = false
+    @State private var showAIConsent = false
 
     var body: some View {
         ScrollView {
@@ -1074,12 +1083,14 @@ struct CompatibilityView: View {
                             .foregroundStyle(DS.ColorToken.textSecondary)
                         Text(interpretation).font(DS.FontToken.body).lineSpacing(5)
                             .fixedSize(horizontal: false, vertical: true)
+                        AIDisclaimerFooter(text: interpretation)
                     }.frame(maxWidth: .infinity, alignment: .leading).dsCard()
                 }
             }.padding(.horizontal, DS.Spacing.page).padding(.top, 8).padding(.bottom, 36)
         }.background(DS.ColorToken.background)
         .navigationTitle("合盘").navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showLogin) { LoginView().environmentObject(store) }
+        .aiConsentAlert(isPresented: $showAIConsent) { doSubmit() }
         .onAppear {
             if !didInitOwn {
                 own = store.profile
@@ -1093,6 +1104,10 @@ struct CompatibilityView: View {
 
     private func submit() {
         guard store.isLoggedIn else { showLogin = true; return }
+        if AIConsent.granted { doSubmit() } else { showAIConsent = true }
+    }
+
+    private func doSubmit() {
         loading = true; error = nil
         func birthDict(_ pr: BirthProfile) -> [String: Any] {
             let hourIdx = Calc.branches.firstIndex { pr.hourBranch.hasPrefix($0) } ?? 7
@@ -1309,6 +1324,7 @@ struct DreamView: View {
     @State private var loading = false
     @State private var error: String?
     @State private var showLogin = false
+    @State private var showAIConsent = false
 
     var body: some View {
         ScrollView {
@@ -1337,18 +1353,25 @@ struct DreamView: View {
                             .foregroundStyle(DS.ColorToken.textSecondary)
                         Text(result).font(DS.FontToken.body).lineSpacing(5)
                             .fixedSize(horizontal: false, vertical: true)
+                        AIDisclaimerFooter(text: result)
                     }.frame(maxWidth: .infinity, alignment: .leading).dsCard().riseIn(1)
                 }
             }.padding(.horizontal, DS.Spacing.page).padding(.top, 8).padding(.bottom, 36)
         }.background(DS.ColorToken.background)
         .navigationTitle("解梦").navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showLogin) { LoginView().environmentObject(store) }
+        .aiConsentAlert(isPresented: $showAIConsent) { doSubmit() }
     }
 
     private func submit() {
         let text = dream.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { error = "先写下梦，再解。"; return }
         guard store.isLoggedIn else { showLogin = true; return }
+        if AIConsent.granted { doSubmit() } else { showAIConsent = true }
+    }
+
+    private func doSubmit() {
+        let text = dream.trimmingCharacters(in: .whitespacesAndNewlines)
         loading = true; error = nil
         Task { @MainActor in
             defer { loading = false }
