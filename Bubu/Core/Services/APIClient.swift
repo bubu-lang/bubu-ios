@@ -280,10 +280,12 @@ struct APIClient {
     }
 
     /// Apple 登录：identityToken 交后端验签（后端验签待补，前端流程先通）。
-    func loginWithApple(identityToken: String) async throws {
+    func loginWithApple(identityToken: String,
+                        authorizationCode: String? = nil) async throws {
+        var body: [String: Any] = ["identityToken": identityToken, "device": "ios"]
+        if let authorizationCode { body["authorizationCode"] = authorizationCode }
         let r: AuthResponse = try await request(
-            "auth/apple", method: "POST",
-            body: ["identityToken": identityToken, "device": "ios"])
+            "auth/apple", method: "POST", body: body)
         Keychain.token = r.token
     }
 
