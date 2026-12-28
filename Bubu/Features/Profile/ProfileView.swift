@@ -18,6 +18,7 @@ struct ProfileView: View {
     @State private var legalPage: LegalPage?
     /// 注销账号两次确认 + 结果提示（build 9）。
     @State private var showDeleteAccountConfirm1 = false
+    @State private var aiConsentRefresh = false
     @State private var showDeleteAccountConfirm2 = false
     @State private var deletingAccount = false
     @State private var deleteAccountDone = false
@@ -736,6 +737,19 @@ struct ProfileView: View {
                            value: "查看和解除拉黑")
             }
             .buttonStyle(.plain)
+            rowDivider
+
+            Button {
+                AIConsent.granted.toggle()
+                aiConsentRefresh.toggle()
+            } label: {
+                settingRow(icon: "sparkles", title: "AI 数据授权",
+                           value: AIConsent.granted
+                               ? "已同意发送给 DeepSeek · 点此撤回"
+                               : "未同意 · 点此同意")
+            }
+            .buttonStyle(PressableStyle())
+            .id(aiConsentRefresh)
             rowDivider
 
             feedbackAndLegalRows
@@ -1534,6 +1548,7 @@ struct ReadingRecordDetailView: View {
                             .font(DS.FontToken.body)
                             .lineSpacing(6)
                             .fixedSize(horizontal: false, vertical: true)
+                        AIDisclaimerFooter(text: interpretation)
                     } else {
                         Text("这次没留下解读文字。")
                             .font(DS.FontToken.body)
@@ -1700,7 +1715,10 @@ struct LoginView: View {
             Task { @MainActor in
                 defer { isLoading = false }
                 do {
-                    try await APIClient.shared.loginWithApple(identityToken: token)
+                    let code = credential.authorizationCode
+                        .flatMap { String(data: $0, encoding: .utf8) }
+                    try await APIClient.shared.loginWithApple(
+                        identityToken: token, authorizationCode: code)
                     store.refreshLoginState()
                     store.syncRemote(afterLogin: true)
                     dismiss()
