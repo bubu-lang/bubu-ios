@@ -241,6 +241,7 @@ struct DiscoverView: View {
                     .scaledToFill()
                     .frame(width: 86, height: 86)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .contentShape(Rectangle())
             }
             .dsCard()
         }
@@ -276,6 +277,7 @@ struct DiscoverView: View {
                                     .scaledToFill()
                                     .frame(width: 150, height: 96)
                                     .clipped()
+                                    .contentShape(Rectangle()) // 竖图溢出命中区不得盖住上方内容
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(plan.title)
                                         .font(.system(size: 15, weight: .semibold))
@@ -469,6 +471,7 @@ struct DiscoverView: View {
                     .scaledToFill()
                     .frame(width: 86, height: 86)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .contentShape(Rectangle())
             }
             .dsCard()
         }
