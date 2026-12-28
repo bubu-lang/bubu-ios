@@ -539,6 +539,7 @@ struct HomeView: View {
                     .scaledToFill()
                     .frame(width: 86, height: 86)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .contentShape(Rectangle()) // scaledToFill 溢出命中区不得盖住卡外内容
             }
             .dsCard()
         }
@@ -1971,7 +1972,7 @@ struct CompatRecordsView: View {
                                 }
                                 if let interpretation = record.interpretation,
                                    !interpretation.isEmpty {
-                                    Text(interpretation)
+                                    Text(AIMarkdown.plainText(interpretation))
                                         .font(DS.FontToken.sub)
                                         .foregroundStyle(DS.ColorToken.textSecondary)
                                         .lineLimit(3)
