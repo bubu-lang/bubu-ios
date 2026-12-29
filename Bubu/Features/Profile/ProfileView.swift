@@ -115,7 +115,7 @@ struct ProfileView: View {
                         deviceSettingsCard.riseIn(3)
                     }
 
-                    Text("卜卜仅供娱乐与自我探索，不构成医疗、法律或投资建议。")
+                    Text("咕咕噜噜仅供娱乐与自我探索，不构成医疗、法律或投资建议。")
                         .font(DS.FontToken.caption)
                         .foregroundStyle(DS.ColorToken.textSecondary)
                         .padding(.top, 4)
@@ -216,7 +216,7 @@ struct ProfileView: View {
                 .foregroundStyle(DS.ColorToken.textSecondary)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                Text("登录卜卜")
+                Text("登录咕咕噜噜")
                     .font(.system(size: 20, weight: .bold))
                 Text("连卜、好运、喜欢和记录跟着账号走")
                     .font(DS.FontToken.sub)
@@ -324,6 +324,22 @@ struct ProfileView: View {
                 settingRow(icon: "doc.text", title: "用户协议", value: "")
             }
             .buttonStyle(PressableStyle())
+            rowDivider
+            Button {
+                legalPage = LegalPage(title: "帮助与支持",
+                                      url: URL(string: "https://snaptiksave.pro/support")!)
+            } label: {
+                settingRow(icon: "questionmark.circle", title: "帮助与支持", value: "")
+            }
+            .buttonStyle(PressableStyle())
+            rowDivider
+            NavigationLink {
+                CreditsView()
+            } label: {
+                settingRow(icon: "heart.text.square", title: "关于与致谢",
+                           value: "素材署名与许可")
+            }
+            .buttonStyle(.plain)
         }
     }
 
@@ -1435,7 +1451,7 @@ struct NotificationSettingsView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("通知权限被关了")
                 .font(DS.FontToken.title)
-            Text("系统不让卜卜发提醒，开关打开也不会响。去系统设置里把通知打开。")
+            Text("系统不让咕咕噜噜发提醒，开关打开也不会响。去系统设置里把通知打开。")
                 .font(DS.FontToken.sub)
                 .foregroundStyle(DS.ColorToken.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1586,7 +1602,7 @@ struct LoginView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: DS.Spacing.cardGap) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("登录卜卜")
+                        Text("登录咕咕噜噜")
                             .font(.system(size: 26, weight: .bold, design: .serif))
                         Text("登录后连卜、好运、占卜记录跟着账号走。")
                             .font(DS.FontToken.sub)
@@ -1728,5 +1744,92 @@ struct LoginView: View {
         case .failure:
             message = "Apple 登录取消或失败。"
         }
+    }
+}
+
+
+// MARK: - 关于与致谢（CC 素材署名，审核修复 build 21）
+
+/// 练功等媒体中 CC BY / CC BY-SA 素材的署名清单，未登录也可查看。
+/// 数据来源：bubu-content/media 与 media-extra 的授权清单（逐项核实）。
+struct CreditsView: View {
+    private struct Credit: Identifiable {
+        let name: String
+        let author: String
+        let license: String
+        let source: String
+        var id: String { source + name }
+    }
+
+    private let credits: [Credit] = [
+        Credit(name: "BaDuanJin 1（八段锦第一式真人图，系列1-8）", author: "Alexander Callegari + 相同方式共享（SA）", license: "CC BY-SA 3.0 de", source: "https://commons.wikimedia.org/wiki/File:BaDuanJin_1.jpg"),
+        Credit(name: "Illustrations of Yi Jin Jing（易筋经图谱）", author: "Sidharthshanon + SA", license: "CC BY-SA 4.0", source: "https://commons.wikimedia.org/wiki/File:Illustrations_of_Yi_Jin_Jing.jpg"),
+        Credit(name: "DichCanKinh-Yi Jin Jing", author: "Newone + SA", license: "CC BY-SA 3.0", source: "https://commons.wikimedia.org/wiki/File:DichCanKinh-Yi_Jin_Jing.jpg"),
+        Credit(name: "Tai Chi Young and Old", author: "Peter Harrison", license: "CC BY 2.0", source: "https://commons.wikimedia.org/wiki/File:Tai_Chi_Young_and_Old.jpg"),
+        Credit(name: "Nitzan Oren practicing Zhan Zhuang（站桩真人图）", author: "Jonathan.bluestein", license: "CC BY 3.0", source: "https://commons.wikimedia.org/wiki/File:Nitzan_Oren_practicing_Zhan_Zhuang.jpg"),
+        Credit(name: "Young woman practicing yoga by Victor Tongdee", author: "Victor Tondee", license: "CC BY 2.0", source: "https://commons.wikimedia.org/wiki/File:Young_woman_practicing_yoga_by_Victor_Tongdee.jpg"),
+        Credit(name: "Yoga for Beginners 18min（教学视频 ogv）", author: "Nobody60 + SA", license: "CC BY-SA 3.0", source: "https://commons.wikimedia.org/wiki/File:Yoga_for_Beginners_(18_min.).ogv"),
+        Credit(name: "Pranayama in goa", author: "Pinkpanther0", license: "CC BY 4.0", source: "https://commons.wikimedia.org/wiki/File:Pranayama_in_goa.jpg"),
+        Credit(name: "Meditation for Beginners（视频 ogv）", author: "Nobody60 + SA", license: "CC BY-SA 3.0", source: "https://commons.wikimedia.org/wiki/File:Meditation_for_Beginners.ogv"),
+        Credit(name: "Binaural Cuencos de Cuarzo（水晶钵音频 ogg）", author: "Lufke + SA", license: "CC BY-SA 4.0", source: "https://commons.wikimedia.org/wiki/File:Binaural_Cuencos_de_Cuarzo.ogg"),
+        Credit(name: "Oceanwavescrushing（海浪声 ogg）", author: "Luftrum", license: "CC BY 3.0", source: "https://commons.wikimedia.org/wiki/File:Oceanwavescrushing.ogg"),
+        Credit(name: "Morning yoga - Mattias F", author: "Mattias Frenne", license: "CC BY 2.0", source: "https://commons.wikimedia.org/wiki/File:Morning_yoga_-_Flickr_-_Mattias_F.jpg"),
+        Credit(name: "Yoga in the morning", author: "Apoorva Jinka", license: "CC BY 2.0", source: "https://commons.wikimedia.org/wiki/File:Yoga_in_the_morning_(7663105006).jpg"),
+        Credit(name: "1 Crystal Singing Bowl Root Note C Amy Sikarskie Energy Healing", author: "Amy Sikarskie / archive.org / CC BY 3.0", license: "CC BY 3.0", source: "https://archive.org/details/1CrystalSingingBowlRootNoteCAmySikarskieEnergyHealing"),
+        Credit(name: "54440 Herserange, France - Rain symphony - II - Largo ma non troppo", author: "不要求署名（CC0/PD/PD Mark，建议保留来源；PD Mark 为上传者声明）", license: "CC BY 3.0", source: "https://archive.org/details/aporee_42754_48747"),
+        Credit(name: "6110 Montigny-le-Tilleul, Belgique - Birds in the forest", author: "Vincent Duseigne / archive.org / CC BY 3.0", license: "CC BY 3.0", source: "https://archive.org/details/aporee_40371_46105"),
+        Credit(name: "Brylie Christopher Oxley - Distant Wind Chimes", author: "Brylie Christopher Oxley / archive.org / CC BY 4.0", license: "CC BY 4.0", source: "https://archive.org/details/BrylieChristopherOxley-DistantWindchimes"),
+        Credit(name: "Sound recording of a hand-forged Nepalese Full Moon singing bowl (346.3 Hz, F4).wav", author: "JAMBATI eu / Wikimedia Commons / CC BY 4.0", license: "CC BY 4.0", source: "https://commons.wikimedia.org/wiki/File:Sound_recording_of_a_hand-forged_Nepalese_Full_Moon_singing_bowl_(346.3_Hz,_F4).wav"),
+        Credit(name: "The sound of a singing bowl.wav", author: "Valera N. Trubin / Wikimedia Commons / CC BY 4.0", license: "CC BY 4.0", source: "https://commons.wikimedia.org/wiki/File:The_sound_of_a_singing_bowl.wav"),
+        Credit(name: "Tropical Thunderstorm", author: "Calcuttan / archive.org / CC BY 4.0", license: "CC BY 4.0", source: "https://archive.org/details/soundica-fs-180618-tropical-thunderstorm"),
+        Credit(name: "Yonghe,New Taipei City - Thunderstorm", author: "Wu,Tsan-Cheng / archive.org / CC BY 3.0", license: "CC BY 3.0", source: "https://archive.org/details/aporee_17361_34515"),
+        Credit(name: "Chinese woodcut; Daoyin exercises, Brocade of the Dragon, 5 Wellcome L0038925.jpg", author: "Wellcome Collection / Wikimedia Commons / CC BY 4.0", license: "CC BY 4.0", source: "https://commons.wikimedia.org/wiki/File:Chinese_woodcut;_Daoyin_exercises,_Brocade_of_the_Dragon,_5_Wellcome_L0038925.jpg"),
+        Credit(name: "Chinese woodcut; Daoyin exercises, Brocade of the Tiger, 1 Wellcome L0038933.jpg", author: "Wellcome Collection / Wikimedia Commons / CC BY 4.0", license: "CC BY 4.0", source: "https://commons.wikimedia.org/wiki/File:Chinese_woodcut;_Daoyin_exercises,_Brocade_of_the_Tiger,_1_Wellcome_L0038933.jpg"),
+        Credit(name: "Yoga instructor practising Pranayama.jpg", author: "Pinkpanther0 / Wikimedia Commons / CC BY 4.0", license: "CC BY 4.0", source: "https://commons.wikimedia.org/wiki/File:Yoga_instructor_practising_Pranayama.jpg"),
+        Credit(name: "Cave Temple 3, Badami.JPG", author: "Dey.sandip / Wikimedia Commons / CC BY 3.0", license: "CC BY 3.0", source: "https://commons.wikimedia.org/wiki/File:Cave_Temple_3,_Badami.JPG"),
+        Credit(name: "Huangshan, China (YELLOW MOUNTAIN-LANDSCAPE) (2409745699).jpg", author: "Chi King / Wikimedia Commons / CC BY 2.0", license: "CC BY 2.0", source: "https://commons.wikimedia.org/wiki/File:Huangshan,_China_(YELLOW_MOUNTAIN-LANDSCAPE)_(2409745699).jpg"),
+        Credit(name: "Huangshan, China (YELLOW MOUNTAIN-LANDSCAPE) II (1060806421).jpg", author: "Chi King / Wikimedia Commons / CC BY 2.0", license: "CC BY 2.0", source: "https://commons.wikimedia.org/wiki/File:Huangshan,_China_(YELLOW_MOUNTAIN-LANDSCAPE)_II_(1060806421).jpg"),
+        Credit(name: "Japanese Incense.jpg", author: "Jun OHWADA / Wikimedia Commons / CC BY 2.0", license: "CC BY 2.0", source: "https://commons.wikimedia.org/wiki/File:Japanese_Incense.jpg"),
+        Credit(name: "Sensoji- Bathing Smoke.jpg", author: "Dick Thomas Johnson / Wikimedia Commons / CC BY 2.0", license: "CC BY 2.0", source: "https://commons.wikimedia.org/wiki/File:Sensoji-_Bathing_Smoke.jpg"),
+        Credit(name: "Statue of zen master Taisen Deshimaru in the zen garden of the Ryumon ji temple in Weiterswiller (France).jpg", author: "Atreides83 / Wikimedia Commons / CC BY 4.0", license: "CC BY 4.0", source: "https://commons.wikimedia.org/wiki/File:Statue_of_zen_master_Taisen_Deshimaru_in_the_zen_garden_of_the_Ryumon_ji_temple_in_Weiterswiller_(France).jpg"),
+        Credit(name: "Huangshan, China (YELLOW MOUNTAIN-LANDSCAPE) VIII (1061671042).jpg", author: "Chi King / Wikimedia Commons / CC BY 2.0", license: "CC BY 2.0", source: "https://commons.wikimedia.org/wiki/File:Huangshan,_China_(YELLOW_MOUNTAIN-LANDSCAPE)_VIII_(1061671042).jpg"),
+        Credit(name: "C16 Chinese woodcut; Daoyin technique Wellcome L0039766.jpg", author: "Wellcome Collection / Wikimedia Commons / CC BY 4.0", license: "CC BY 4.0", source: "https://commons.wikimedia.org/wiki/File:C16_Chinese_woodcut;_Daoyin_technique_Wellcome_L0039766.jpg"),
+        Credit(name: "Duke Johnson stretching for one more yard vs Arkansas State.jpg", author: "Allen Lubitz / Wikimedia Commons / CC BY 4.0", license: "CC BY 4.0", source: "https://commons.wikimedia.org/wiki/File:Duke_Johnson_stretching_for_one_more_yard_vs_Arkansas_State.jpg"),
+        Credit(name: "Peking, Tai Chi i morgontimmarna.jpg", author: "Foto: Lars Mongs, Arxfoto / Wikimedia Commons / CC BY 4.0", license: "CC BY 4.0", source: "https://commons.wikimedia.org/wiki/File:Peking,_Tai_Chi_i_morgontimmarna.jpg"),
+        Credit(name: "Chinese woodcut, Famous medical figures; Portrait of Hua Tuo Wellcome L0039320.jpg", author: "Gan Bozong (Tang period, 618-907) / Wikimedia Commons / CC BY 4.0", license: "CC BY 4.0", source: "https://commons.wikimedia.org/wiki/File:Chinese_woodcut,_Famous_medical_figures;_Portrait_of_Hua_Tuo_Wellcome_L0039320.jpg"),
+        Credit(name: "Chinese woodcut; Daoyin exercises, Brocade of the Tiger, 3 Wellcome L0038935.jpg", author: "Wellcome Collection / Wikimedia Commons / CC BY 4.0", license: "CC BY 4.0", source: "https://commons.wikimedia.org/wiki/File:Chinese_woodcut;_Daoyin_exercises,_Brocade_of_the_Tiger,_3_Wellcome_L0038935.jpg"),
+        Credit(name: "Yoga prayer by the Sea.jpg", author: "Abhisek Sarda / Wikimedia Commons / CC BY 2.0", license: "CC BY 2.0", source: "https://commons.wikimedia.org/wiki/File:Yoga_prayer_by_the_Sea.jpg"),
+        Credit(name: "Third Age Yoga with Andy Gilats - Episode 2", author: "见备注", license: "CC BY 3.0", source: "https://archive.org/details/Third_Age_Yoga_with_Andy_Gilats_-_Episode_2"),
+        Credit(name: "Chi-Kung.jpg", author: "Mike James from Reston, VA, USA / Wikimedia Commons / CC BY 2.0", license: "CC BY 2.0", source: "https://commons.wikimedia.org/wiki/File:Chi-Kung.jpg"),
+    ]
+
+    var body: some View {
+        List {
+            Section {
+                Text("咕咕噜噜的练功图片、视频与音频中，部分素材来自 Wikimedia Commons、archive.org 等开放授权来源，按 Creative Commons 许可使用，署名如下。标注 CC BY-SA 的素材以相同方式共享。经典原文多为公版古籍，塔罗牌面为 1910 年公版牌面，其余牌面为自绘。")
+                    .font(DS.FontToken.sub)
+                    .foregroundStyle(DS.ColorToken.textSecondary)
+            }
+            Section("素材署名") {
+                ForEach(credits) { credit in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(credit.name)
+                            .font(DS.FontToken.body)
+                            .foregroundStyle(DS.ColorToken.textPrimary)
+                        Text("作者：\(credit.author) · \(credit.license)")
+                            .font(DS.FontToken.caption)
+                            .foregroundStyle(DS.ColorToken.textSecondary)
+                        if let url = URL(string: credit.source) {
+                            Link(credit.source, destination: url)
+                                .font(DS.FontToken.caption)
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+        .navigationTitle("关于与致谢")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
