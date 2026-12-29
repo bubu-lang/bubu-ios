@@ -2,7 +2,7 @@ name: TestFlight
 on: workflow_dispatch
 jobs:
   upload:
-    runs-on: macos-15
+    runs-on: macos-14
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
