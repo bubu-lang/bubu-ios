@@ -2,7 +2,7 @@ name: Store Screenshots
 on: [workflow_dispatch]
 jobs:
   shots:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
