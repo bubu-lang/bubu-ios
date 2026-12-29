@@ -1,0 +1,60 @@
+name: Store Screenshots
+on: [workflow_dispatch]
+jobs:
+  shots:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build simulator app
+        run: |
+          xcodebuild -project Bubu.xcodeproj -scheme Bubu \
+            -destination 'generic/platform=iOS Simulator' \
+            -configuration Debug CODE_SIGNING_ALLOWED=NO build
+      - name: Screenshot 6 pages (iPhone 16 Pro Max 1320x2868)
+        timeout-minutes: 25
+        run: |
+          set -x
+          brew tap facebook/fb
+          brew trust facebook/fb || true
+          HOMEBREW_NO_REQUIRE_TAP_TRUST=1 brew install idb-companion
+          python3 -m pip install fb-idb || python3 -m pip install --break-system-packages fb-idb
+          export PATH="$PATH:$(python3 -m site --user-base)/bin"
+
+          UDID=$(xcrun simctl list devices available | grep -E 'iPhone 16 Pro Max \(' | head -1 | sed -E 's/.*\(([0-9A-Fa-f-]{36})\).*/\1/')
+          echo "UDID=$UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl status_bar "$UDID" override --time "9:41" --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3 || true
+          APP=$(find ~/Library/Developer/Xcode/DerivedData -name 'Bubu.app' -path '*Debug-iphonesimulator*' | head -1)
+          echo "APP=$APP"
+          xcrun simctl install "$UDID" "$APP"
+          xcrun simctl launch "$UDID" com.lang.bubu
+          sleep 8
+          idb connect "$UDID"
+
+          shot() { xcrun simctl io "$UDID" screenshot "$1" && echo "saved $1"; }
+          tap() { idb ui tap --udid "$UDID" "$1" "$2" || echo "TAP FAILED ($1,$2)"; sleep 3; }
+
+          # 440x956pt. Tab centers x=44/132/220/308/396, tab bar y~905
+          shot 01-today.png
+          tap 403 134
+          shot 06-discover.png
+          tap 44 905
+          tap 132 905
+          shot 02-classics.png
+          tap 220 905
+          shot 03-divination.png
+          tap 308 905
+          shot 04-plans.png
+          tap 396 905
+          shot 05-profile.png
+          ls -la *.png
+          for f in *.png; do sips -g pixelWidth -g pixelHeight "$f"; done
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: store-screenshots
+          path: "*.png"
+          if-no-files-found: warn
