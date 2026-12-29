@@ -647,7 +647,7 @@ struct SchoolDetailView: View {
     }
 
     private var resultText: String {
-        ["【卜卜·\(school.name)】",
+        ["【咕咕噜噜·\(school.name)】",
          viewModel.backendChart.map { "盘面：\n\($0)" },
          viewModel.backendInterpretation.map {
              "解读：\n\(AIMarkdown.plainText($0))"
