@@ -240,7 +240,7 @@ struct HomeView: View {
 
     /// 每日一卜分享/复制文本。
     private var dailyShareText: String {
-        "【卜卜·每日一卜】\(viewModel.daily.line) —— \(viewModel.daily.source)"
+        "【咕咕噜噜·每日一卜】\(viewModel.daily.line) —— \(viewModel.daily.source)"
     }
 
     private func copyDaily() {
@@ -550,7 +550,7 @@ struct HomeView: View {
     // MARK: 今日人设卡
 
     private var personaCard: some View {
-        ShareLink(item: "【卜卜】我今天是\(viewModel.persona.title)：\(viewModel.persona.line)") {
+        ShareLink(item: "【咕咕噜噜】我今天是\(viewModel.persona.title)：\(viewModel.persona.line)") {
             HStack(spacing: 16) {
                 VStack(alignment: .leading, spacing: 5) {
                     Text("今日人设")
@@ -1379,7 +1379,7 @@ struct FriendsView: View {
                     }
                     .buttonStyle(PressableStyle())
                     .accessibilityLabel("复制邀请码")
-                    ShareLink(item: "来卜卜一起每日一卜，我的邀请码是 \(store.inviteCode)，在朋友页输入就能加我。") {
+                    ShareLink(item: "来咕咕噜噜一起每日一卜，我的邀请码是 \(store.inviteCode)，在朋友页输入就能加我。") {
                         Text("分享")
                             .font(.system(size: 13, weight: .semibold))
                             .padding(.horizontal, 16)
@@ -1389,7 +1389,7 @@ struct FriendsView: View {
                     }
                     .accessibilityLabel("分享邀请码")
                 }
-                Text("朋友在卜卜朋友页输入邀请码，就能加你为好友。")
+                Text("朋友在咕咕噜噜朋友页输入邀请码，就能加你为好友。")
                     .font(DS.FontToken.caption)
                     .foregroundStyle(DS.ColorToken.textSecondary)
             }
@@ -1529,7 +1529,7 @@ struct FriendsView: View {
 
     private func displayName(_ friend: APIClient.Friend) -> String {
         let name = friend.nickname?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return name.isEmpty ? "卜卜用户" : name
+        return name.isEmpty ? "咕咕噜噜用户" : name
     }
 
     private func load() async {
@@ -1625,7 +1625,7 @@ struct ReportUserView: View {
 
     private var displayName: String {
         let name = friend.nickname?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return name.isEmpty ? "卜卜用户" : name
+        return name.isEmpty ? "咕咕噜噜用户" : name
     }
     private var canSend: Bool { !sending && !reason.isEmpty }
 
@@ -1855,7 +1855,7 @@ struct BlockedUsersView: View {
 
     private func displayName(_ user: APIClient.BlockedUser) -> String {
         let name = user.nickname?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return name.isEmpty ? "卜卜用户" : name
+        return name.isEmpty ? "咕咕噜噜用户" : name
     }
 
     private func load() async {
@@ -2066,7 +2066,7 @@ struct StreakDetailView: View {
             VStack(alignment: .leading, spacing: 20) {
                 HStack {
                     Spacer()
-                    ShareLink(item: "【卜卜】我已连卜 \(store.streak) 天，累计 \(store.checkinDays.count) 天。") {
+                    ShareLink(item: "【咕咕噜噜】我已连卜 \(store.streak) 天，累计 \(store.checkinDays.count) 天。") {
                         Image(systemName: "square.and.arrow.up")
                             .font(.system(size: 17))
                             .foregroundStyle(DS.ColorToken.textPrimary)
