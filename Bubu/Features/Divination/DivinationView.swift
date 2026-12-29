@@ -2062,7 +2062,8 @@ struct CardPickToolView: View {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .stroke(accent.opacity(0.5), lineWidth: 1)
                     VStack(spacing: 6) {
-                        Image(systemName: "hand.tap")
+                        // 不是按钮，别用手点图标假装可点；翻牌靠下方「卜一下」。
+                        Image(systemName: "sparkles")
                             .font(.system(size: 22))
                             .foregroundStyle(accent)
                         Text("卜一下翻开")
@@ -2132,6 +2133,10 @@ struct CardPickToolView: View {
                         .offset(x: 6, y: -6)
                 }
             }
+            // 整张牌都是按钮命中区：牌背图层不参与命中（防 scaledToFill
+            // 溢出盖住邻牌），命中形状由这里明确给出，否则点击穿透。
+            .contentShape(RoundedRectangle(cornerRadius: 8,
+                                           style: .continuous))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(pickOrder != nil
@@ -2204,41 +2209,50 @@ struct CardPickToolView: View {
 }
 
 /// 牌背：自绘菱格纹 + 金框「卜」字图案图（R2 media/cards/back.jpg），
-/// 加载失败回退渐变 + 内框 + 「卜」字。装饰图不参与命中。
+/// 加载失败回退渐变 + 内框 + 「卜」字。
+/// 命中：只有图片层不参与命中（scaledToFill 溢出不得盖住邻牌）；
+/// 容器本身可命中并给出明确命中形状——牌背是选牌 Button 的标签，
+/// 整张牌 allowsHitTesting(false) 会让点击穿透、选不了牌（build 18 实测）。
 struct CardBackView: View {
     let accent: Color
     var selected: Bool = false
 
     var body: some View {
-        AsyncImage(
-            url: URL(string: "https://snaptiksave.pro/media/file/media/cards/back.jpg"),
-            transaction: Transaction(animation: .easeInOut(duration: 0.2))
-        ) { phase in
-            switch phase {
-            case .success(let image):
-                image.resizable().scaledToFill()
-            default:
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(LinearGradient(colors: [accent, accent.opacity(0.72)],
-                                             startPoint: .topLeading,
-                                             endPoint: .bottomTrailing))
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .stroke(Color.white.opacity(0.55), lineWidth: 1)
-                        .padding(4)
-                    Text("卜")
-                        .font(.system(size: 17, weight: .bold, design: .serif))
-                        .foregroundStyle(.white.opacity(0.9))
+        Color.clear
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay {
+                AsyncImage(
+                    url: URL(string: "https://snaptiksave.pro/media/file/media/cards/back.jpg"),
+                    transaction: Transaction(animation: .easeInOut(duration: 0.2))
+                ) { phase in
+                    switch phase {
+                    case .success(let image):
+                        image.resizable().scaledToFill()
+                    default:
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(LinearGradient(colors: [accent, accent.opacity(0.72)],
+                                                     startPoint: .topLeading,
+                                                     endPoint: .bottomTrailing))
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(Color.white.opacity(0.55), lineWidth: 1)
+                                .padding(4)
+                            Text("卜")
+                                .font(.system(size: 17, weight: .bold, design: .serif))
+                                .foregroundStyle(.white.opacity(0.9))
+                        }
+                    }
                 }
+                .allowsHitTesting(false)
             }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .stroke(DS.ColorToken.brandRed,
-                    lineWidth: selected ? 2.5 : 0))
-        .shadow(color: .black.opacity(0.10), radius: 3, y: 2)
-        .allowsHitTesting(false)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(DS.ColorToken.brandRed,
+                        lineWidth: selected ? 2.5 : 0)
+                .allowsHitTesting(false))
+            .shadow(color: .black.opacity(0.10), radius: 3, y: 2)
+            .contentShape(RoundedRectangle(cornerRadius: 8,
+                                           style: .continuous))
     }
 }
 
