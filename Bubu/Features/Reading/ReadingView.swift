@@ -2701,7 +2701,7 @@ struct ChapterView: View {
         clearSelection()
         sharePayload = SharePayload(
             image: image,
-            text: "【卜卜经典】《\(bookTitle)》\(resolvedChapterTitle)：\(text)")
+            text: "【咕咕噜噜经典】《\(bookTitle)》\(resolvedChapterTitle)：\(text)")
     }
 }
 
@@ -2729,7 +2729,7 @@ private struct ShareCardView: View {
                     .background(Color(red: 0.45, green: 0.12, blue: 0.14),
                                 in: RoundedRectangle(cornerRadius: 7,
                                                      style: .continuous))
-                Text("卜卜 · 经典")
+                Text("咕咕噜噜 · 经典")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Color(red: 0.48, green: 0.41, blue: 0.30))
                 Spacer()
@@ -2750,7 +2750,7 @@ private struct ShareCardView: View {
                 .font(.system(size: 15, weight: .semibold, design: .serif))
                 .foregroundStyle(Color(red: 0.23, green: 0.18, blue: 0.12))
                 .padding(.top, 14)
-            Text("卜卜好运 · 每日读一点经典")
+            Text("咕咕噜噜 · 每日读一点经典")
                 .font(.system(size: 12))
                 .foregroundStyle(Color(red: 0.48, green: 0.41, blue: 0.30))
                 .padding(.top, 5)
