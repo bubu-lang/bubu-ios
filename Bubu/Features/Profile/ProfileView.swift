@@ -109,6 +109,7 @@ struct ProfileView: View {
                         likesCard.riseIn(3).id("profileLikes")
                         readingsCard.riseIn(4).id("profileReadings")
                         settingsCard.riseIn(5)
+                        privacyCard.riseIn(6)
                     } else {
                         loginCard.riseIn(1)
                         loginGuideCard.riseIn(2)
@@ -169,9 +170,9 @@ struct ProfileView: View {
             } message: {
                 Text(deleteAccountError ?? "")
             }
-            .confirmationDialog("退出登录？", isPresented: $showLogoutConfirm,
+            .confirmationDialog("退出账号？", isPresented: $showLogoutConfirm,
                                 titleVisibility: .visible) {
-                Button("退出登录", role: .destructive) {
+                Button("确认退出", role: .destructive) {
                     store.logout()
                 }
                 Button("取消", role: .cancel) {}
@@ -702,6 +703,37 @@ struct ProfileView: View {
         return formatter.string(from: Date(timeIntervalSince1970: seconds))
     }
 
+    // MARK: 隐私（已登录）
+
+    private var privacyCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SectionHeader(title: "隐私")
+                .padding(.bottom, 2)
+            HStack(spacing: 14) {
+                settingIcon("sparkles")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("AI 数据授权")
+                        .font(DS.FontToken.body)
+                        .foregroundStyle(DS.ColorToken.textPrimary)
+                    Text("生成解读时把出生信息和提问发送给 DeepSeek")
+                        .font(DS.FontToken.sub)
+                        .foregroundStyle(DS.ColorToken.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Toggle("", isOn: Binding(
+                    get: { AIConsent.granted },
+                    set: { AIConsent.granted = $0; aiConsentRefresh.toggle() }))
+                    .labelsHidden()
+                    .tint(DS.ColorToken.brandRed)
+                    .accessibilityLabel("AI 数据授权")
+            }
+            .padding(.vertical, 11)
+            .id(aiConsentRefresh)
+        }
+        .dsCard()
+    }
+
     // MARK: 设置（已登录）
 
     private var settingsCard: some View {
@@ -737,15 +769,6 @@ struct ProfileView: View {
             .buttonStyle(.plain)
             rowDivider
 
-            Button {
-                showLogoutConfirm = true
-            } label: {
-                settingRow(icon: "person.crop.circle", title: "账号",
-                           value: "已登录 · 点此退出")
-            }
-            .buttonStyle(PressableStyle())
-            rowDivider
-
             NavigationLink {
                 BlockedUsersView()
             } label: {
@@ -753,19 +776,6 @@ struct ProfileView: View {
                            value: "查看和解除拉黑")
             }
             .buttonStyle(.plain)
-            rowDivider
-
-            Button {
-                AIConsent.granted.toggle()
-                aiConsentRefresh.toggle()
-            } label: {
-                settingRow(icon: "sparkles", title: "AI 数据授权",
-                           value: AIConsent.granted
-                               ? "已同意发送给 DeepSeek · 点此撤回"
-                               : "未同意 · 点此同意")
-            }
-            .buttonStyle(PressableStyle())
-            .id(aiConsentRefresh)
             rowDivider
 
             feedbackAndLegalRows
@@ -780,6 +790,16 @@ struct ProfileView: View {
             }
             .buttonStyle(PressableStyle())
             .disabled(deletingAccount)
+            rowDivider
+
+            Button {
+                showLogoutConfirm = true
+            } label: {
+                settingRow(icon: "rectangle.portrait.and.arrow.right", title: "退出账号",
+                           value: "退出后本机数据清空",
+                           destructive: true)
+            }
+            .buttonStyle(PressableStyle())
             rowDivider
 
             settingRow(icon: "info.circle", title: "版本", value: versionText,
