@@ -835,7 +835,7 @@ struct APIClient {
         }
 
         enum CodingKeys: String, CodingKey {
-            case useLunar, year, month, day, isLeapMonth, hourBranch, birthplace
+            case useLunar, calendar, year, month, day, isLeapMonth, hourBranch, hour, birthplace
             case useLunarSnake = "use_lunar"
             case isLeapMonthSnake = "is_leap_month"
             case hourBranchSnake = "hour_branch"
@@ -844,7 +844,11 @@ struct APIClient {
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            useLunar = APIClient.flexibleBool(c, [.useLunar, .useLunarSnake]) ?? true
+            if let cal = try c.decodeIfPresent(String.self, forKey: .calendar) {
+                useLunar = cal != "solar"
+            } else {
+                useLunar = APIClient.flexibleBool(c, [.useLunar, .useLunarSnake]) ?? true
+            }
             year = try c.decodeIfPresent(Int.self, forKey: .year) ?? 1998
             month = try c.decodeIfPresent(Int.self, forKey: .month) ?? 1
             day = try c.decodeIfPresent(Int.self, forKey: .day) ?? 1
@@ -854,6 +858,9 @@ struct APIClient {
                !text.isEmpty {
                 // 后端可能存「未」单字，补成「未时」与本地 BirthInputView 选项一致。
                 hourBranch = text.hasSuffix("时") ? text : text + "时"
+            } else if let hour = try c.decodeIfPresent(Int.self, forKey: .hour) {
+                let idx = ((hour + 1) / 2) % 12
+                hourBranch = Calc.branches[idx] + "时"
             } else if let index = try c.decodeIfPresent(Int.self, forKey: .hourBranch)
                 ?? c.decodeIfPresent(Int.self, forKey: .hourBranchIndex),
                       Calc.branches.indices.contains(index) {
@@ -878,9 +885,11 @@ struct APIClient {
 
         /// PUT 请求体（与 encode 同字段，request() 走 [String: Any]）。
         var requestBody: [String: Any] {
-            ["useLunar": useLunar, "year": year, "month": month, "day": day,
+            ["useLunar": useLunar, "calendar": useLunar ? "lunar" : "solar",
+             "year": year, "month": month, "day": day,
              "isLeapMonth": isLeapMonth, "hourBranch": hourBranch,
-             "hourBranchIndex": hourBranchIndex, "birthplace": birthplace]
+             "hourBranchIndex": hourBranchIndex,
+             "hour": hourBranchIndex * 2 % 24, "birthplace": birthplace]
         }
     }
 
