@@ -1,0 +1,138 @@
+name: pack
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  pack:
+    runs-on: macos-26-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: bubu-lang/mw-ios
+          path: mw
+      - name: Sign and archive
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          mkdir -p ~/.appstoreconnect/private_keys
+          echo "$ASC_KEY_P8" | base64 -d > ~/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8
+          pip3 install -q --break-system-packages pyjwt cryptography
+          python3 - <<'PY'
+          import os, time, json, base64, subprocess, urllib.request, urllib.error, jwt, sys
+          kid=os.environ['ASC_KEY_ID']; iss=os.environ['ASC_ISSUER_ID']
+          key=open(os.path.expanduser(f"~/.appstoreconnect/private_keys/AuthKey_{kid}.p8")).read()
+          tok=jwt.encode({'iss':iss,'iat':int(time.time()),'exp':int(time.time())+1200,'aud':'appstoreconnect-v1'},key,algorithm='ES256',headers={'kid':kid})
+          def api(method,path,body=None):
+              req=urllib.request.Request('https://api.appstoreconnect.apple.com'+path,method=method,
+                  data=json.dumps(body).encode() if body else None,
+                  headers={'Authorization':'Bearer '+tok,'Content-Type':'application/json'})
+              try:
+                  with urllib.request.urlopen(req) as r:
+                      t=r.read(); return json.loads(t) if t else {}
+              except urllib.error.HTTPError as e:
+                  print('API error',method,path,e.code,e.read().decode()[:500]); raise
+          # devices first: fail early if none registered
+          devs=api('GET','/v1/devices?filter[platform]=IOS&limit=200')['data']
+          devs=[d for d in devs if d['attributes'].get('status')=='ENABLED']
+          print('enabled iOS devices:',len(devs))
+          if not devs:
+              print('NO_DEVICES_REGISTERED'); sys.exit(2)
+          # bundle id
+          found=api('GET','/v1/bundleIds?filter[identifier]=com.lang.myworld')['data']
+          if found:
+              bid=found[0]['id']; print('bundle id exists')
+          else:
+              bid=api('POST','/v1/bundleIds',{'data':{'type':'bundleIds','attributes':{'name':'mw','identifier':'com.lang.myworld','platform':'IOS'}}})['data']['id']
+              print('bundle id created')
+          # distribution cert
+          subprocess.run(['openssl','req','-new','-newkey','rsa:2048','-nodes','-keyout','/tmp/dist.key','-out','/tmp/dist.csr','-subj','/CN=mw Distribution/O=Lang/C=CN'],check=True)
+          csr=open('/tmp/dist.csr').read()
+          cert=api('POST','/v1/certificates',{'data':{'type':'certificates','attributes':{'certificateType':'DISTRIBUTION','csrContent':csr}}})['data']
+          open('/tmp/cert_id','w').write(cert['id'])
+          open('/tmp/dist.cer','wb').write(base64.b64decode(cert['attributes']['certificateContent']))
+          subprocess.run(['openssl','x509','-inform','DER','-in','/tmp/dist.cer','-out','/tmp/dist.pem'],check=True)
+          subprocess.run(['openssl','pkcs12','-export','-legacy','-inkey','/tmp/dist.key','-in','/tmp/dist.pem','-out','/tmp/dist.p12','-passout','pass:mwpack'],check=True)
+          subprocess.run(['security','create-keychain','-p','mwpack','build.keychain'],check=True)
+          subprocess.run(['security','default-keychain','-s','build.keychain'],check=True)
+          subprocess.run(['security','unlock-keychain','-p','mwpack','build.keychain'],check=True)
+          subprocess.run(['security','import','/tmp/dist.p12','-k','build.keychain','-P','mwpack','-T','/usr/bin/codesign'],check=True)
+          subprocess.run(['security','set-key-partition-list','-S','apple-tool:,apple:','-s','-k','mwpack','build.keychain'],check=True)
+          # ad hoc profile with all devices
+          prof=api('POST','/v1/profiles',{'data':{'type':'profiles','attributes':{'name':'mw adhoc '+str(int(time.time())),'profileType':'IOS_APP_ADHOC'},
+              'relationships':{'bundleId':{'data':{'type':'bundleIds','id':bid}},
+              'certificates':{'data':[{'type':'certificates','id':cert['id']}]},
+              'devices':{'data':[{'type':'devices','id':d['id']} for d in devs]}}}})['data']
+          d=os.path.expanduser('~/Library/MobileDevice/Provisioning Profiles'); os.makedirs(d,exist_ok=True)
+          open(f"{d}/{prof['attributes']['uuid']}.mobileprovision",'wb').write(base64.b64decode(prof['attributes']['profileContent']))
+          open('/tmp/prof_id','w').write(prof['id']); open('/tmp/prof_name','w').write(prof['attributes']['name'])
+          print('signing ready, profile expires',prof['attributes'].get('expirationDate'))
+          PY
+          cd mw
+          xcodebuild archive -project MyWorld.xcodeproj -scheme MyWorld \
+            -destination 'generic/platform=iOS' -configuration Release \
+            -archivePath build/MyWorld.xcarchive \
+            CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=2FL3UB38MB CODE_SIGN_IDENTITY="Apple Distribution" PROVISIONING_PROFILE_SPECIFIER="$(cat /tmp/prof_name)"
+          cat > build/ExportOptions.plist <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>method</key><string>release-testing</string>
+          <key>teamID</key><string>2FL3UB38MB</string>
+          <key>signingStyle</key><string>manual</string>
+          <key>provisioningProfiles</key><dict><key>com.lang.myworld</key><string>$(cat /tmp/prof_name)</string></dict>
+          <key>stripSwiftSymbols</key><true/>
+          </dict></plist>
+          PLIST
+          xcodebuild -exportArchive -archivePath build/MyWorld.xcarchive \
+            -exportPath build/export -exportOptionsPlist build/ExportOptions.plist
+          ls -la build/export
+          cp build/export/MyWorld.ipa /tmp/mw.ipa
+      - name: Publish install files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="mw-${{ github.run_number }}"
+          IPA_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/mw.ipa"
+          cat > /tmp/manifest.plist <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict><key>items</key><array><dict>
+          <key>assets</key><array><dict>
+          <key>kind</key><string>software-package</string>
+          <key>url</key><string>${IPA_URL}</string>
+          </dict></array>
+          <key>metadata</key><dict>
+          <key>bundle-identifier</key><string>com.lang.myworld</string>
+          <key>bundle-version</key><string>1.0</string>
+          <key>kind</key><string>software</string>
+          <key>title</key><string>mw</string>
+          </dict></dict></array></dict></plist>
+          PLIST
+          gh release create "$TAG" /tmp/mw.ipa /tmp/manifest.plist --repo "${{ github.repository }}" --title "$TAG" --notes "pack"
+          echo "TAG=$TAG"
+          echo "MANIFEST_URL=https://github.com/${{ github.repository }}/releases/download/${TAG}/manifest.plist"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mw-ipa
+          path: /tmp/mw.ipa
+      - name: Cleanup signing
+        if: always()
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          python3 - <<'PY'
+          import os,time,urllib.request,jwt
+          kid=os.environ['ASC_KEY_ID']; iss=os.environ['ASC_ISSUER_ID']
+          key=open(os.path.expanduser(f"~/.appstoreconnect/private_keys/AuthKey_{kid}.p8")).read()
+          tok=jwt.encode({'iss':iss,'iat':int(time.time()),'exp':int(time.time())+900,'aud':'appstoreconnect-v1'},key,algorithm='ES256',headers={'kid':kid})
+          for f,path in [('/tmp/prof_id','/v1/profiles/'),('/tmp/cert_id','/v1/certificates/')]:
+              try:
+                  i=open(f).read().strip()
+                  req=urllib.request.Request('https://api.appstoreconnect.apple.com'+path+i,method='DELETE',headers={'Authorization':'Bearer '+tok})
+                  urllib.request.urlopen(req); print('deleted',path)
+              except Exception as e: print('cleanup skip',e)
+          PY
