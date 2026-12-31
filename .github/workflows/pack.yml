@@ -1,5 +1,8 @@
 name: pack
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/pack-trigger.txt']
 permissions:
   contents: write
 jobs:
