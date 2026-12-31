@@ -44,14 +44,14 @@ jobs:
               except urllib.error.HTTPError as e:
                   print('::error::API',method,path,e.code,e.read().decode()[:400]); raise
           # optionally register a device passed as workflow input
-        udid=os.environ.get('DEVICE_UDID','').strip()
-        if udid:
+          udid=os.environ.get('DEVICE_UDID','').strip()
+          if udid:
             try:
                 api('POST','/v1/devices',{'data':{'type':'devices','attributes':{'name':'iphone','platform':'IOS','udid':udid}}})
                 print('::notice::device registered')
             except Exception as e:
                 print('::notice::device register skipped (may already exist)')
-        # devices first: fail early if none registered
+          # devices first: fail early if none registered
           devs=api('GET','/v1/devices?filter[platform]=IOS&limit=200')['data']
           devs=[d for d in devs if d['attributes'].get('status')=='ENABLED']
           print(f'::notice::enabled iOS devices: {len(devs)}')
