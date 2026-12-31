@@ -1,6 +1,11 @@
 name: pack
 on:
   workflow_dispatch:
+    inputs:
+      udid:
+        description: device UDID to register (optional)
+        required: false
+        type: string
   push:
     paths: ['.github/pack-trigger.txt']
 permissions:
@@ -19,6 +24,7 @@ jobs:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          DEVICE_UDID: ${{ inputs.udid }}
         run: |
           mkdir -p ~/.appstoreconnect/private_keys
           echo "$ASC_KEY_P8" | base64 -d > ~/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8
@@ -37,7 +43,15 @@ jobs:
                       t=r.read(); return json.loads(t) if t else {}
               except urllib.error.HTTPError as e:
                   print('::error::API',method,path,e.code,e.read().decode()[:400]); raise
-          # devices first: fail early if none registered
+          # optionally register a device passed as workflow input
+        udid=os.environ.get('DEVICE_UDID','').strip()
+        if udid:
+            try:
+                api('POST','/v1/devices',{'data':{'type':'devices','attributes':{'name':'iphone','platform':'IOS','udid':udid}}})
+                print('::notice::device registered')
+            except Exception as e:
+                print('::notice::device register skipped (may already exist)')
+        # devices first: fail early if none registered
           devs=api('GET','/v1/devices?filter[platform]=IOS&limit=200')['data']
           devs=[d for d in devs if d['attributes'].get('status')=='ENABLED']
           print(f'::notice::enabled iOS devices: {len(devs)}')
